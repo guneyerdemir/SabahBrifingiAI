@@ -6,6 +6,7 @@ from backend.app.api.erp import router as erp_router
 from backend.app.api.smtp import router as smtp_router
 from backend.app.api.automation import router as automation_router
 from backend.app.api.calendar import router as calendar_router
+from backend.app.api.retail import router as retail_router
 
 api_router = APIRouter()
 api_router.include_router(upload_router)
@@ -15,3 +16,4 @@ api_router.include_router(erp_router)
 api_router.include_router(smtp_router)
 api_router.include_router(automation_router)
 api_router.include_router(calendar_router)
+api_router.include_router(retail_router)
