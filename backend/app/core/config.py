@@ -1,0 +1,80 @@
+import sys
+from pathlib import Path
+from pydantic_settings import BaseSettings, SettingsConfigDict
+from typing import Optional
+
+# Eğer PyInstaller exe olarak çalışıyorsa exe'nin bulunduğu klasörü kök dizin yap
+if getattr(sys, "frozen", False):
+    BASE_DIR = Path(sys.executable).resolve().parent
+    BUNDLE_DIR = Path(getattr(sys, "_MEIPASS", BASE_DIR))
+else:
+    BASE_DIR = Path(__file__).resolve().parent.parent.parent.parent
+    BUNDLE_DIR = BASE_DIR
+
+DATA_DIR = BASE_DIR / "data"
+STORAGE_DIR = DATA_DIR / "storage"
+SAMPLE_DIR = DATA_DIR / "sample"
+
+class Settings(BaseSettings):
+    PROJECT_NAME: str = "Sabah Brifingi AI — Üretim Yönetici Asistanı"
+    VERSION: str = "1.0.0"
+    API_V1_STR: str = "/api"
+    
+    # SQLite default local database
+    DATABASE_URL: str = f"sqlite:///{STORAGE_DIR / 'sabah_brifingi.db'}"
+    
+    # Storage settings
+    STORAGE_DIR: Path = STORAGE_DIR
+    SAMPLE_DIR: Path = SAMPLE_DIR
+    MAX_UPLOAD_SIZE_MB: int = 50
+    
+    # Security
+    SECRET_KEY: str = "local-secret-key-change-in-production-sabah-brifingi"
+    
+    # Optional AI integration settings
+    AI_ENABLED: bool = True
+    AI_PROVIDER: str = "INTERNAL" # INTERNAL, OPENAI, OLLAMA
+    OPENAI_API_KEY: Optional[str] = None
+    OPENAI_MODEL: str = "gpt-4o-mini"
+    LOCAL_LLM_URL: Optional[str] = None # e.g. "http://localhost:11434/v1" for Ollama
+    
+    # Default Production Thresholds (Configurable)
+    THRESHOLD_MIN_ATTAINMENT_PCT: float = 85.0    # Altı kritik
+    THRESHOLD_WARNING_ATTAINMENT_PCT: float = 92.0 # Altı uyarı
+    THRESHOLD_MAX_SCRAP_PCT: float = 3.5           # Üstü kritik fire
+    THRESHOLD_WARNING_SCRAP_PCT: float = 2.5       # Üstü uyarı fire
+    THRESHOLD_MAX_UNPLANNED_DOWNTIME_MIN: float = 60.0 # Üstü kritik duruş
+    THRESHOLD_CHRONIC_DOWNTIME_COUNT: int = 3      # Günde 3+ mikro duruş kronik
+    
+    model_config = SettingsConfigDict(
+        env_file=str(BASE_DIR / ".env"),
+        env_file_encoding="utf-8",
+        extra="ignore"
+    )
+
+settings = Settings()
+
+# Ensure required directories exist
+STORAGE_DIR.mkdir(parents=True, exist_ok=True)
+SAMPLE_DIR.mkdir(parents=True, exist_ok=True)
+
+# Exe olarak çalışıyorsa ve henüz data klasöründe DB yoksa paket içinden kopyala
+if getattr(sys, "frozen", False):
+    import shutil
+    bundled_db = BUNDLE_DIR / "data" / "storage" / "sabah_brifingi.db"
+    target_db = STORAGE_DIR / "sabah_brifingi.db"
+    if bundled_db.exists() and not target_db.exists():
+        try:
+            shutil.copy2(bundled_db, target_db)
+        except Exception:
+            pass
+
+    bundled_sample_dir = BUNDLE_DIR / "data" / "sample"
+    if bundled_sample_dir.exists() and bundled_sample_dir.is_dir():
+        for sample_file in bundled_sample_dir.glob("*.xlsx"):
+            target_sample = SAMPLE_DIR / sample_file.name
+            if not target_sample.exists():
+                try:
+                    shutil.copy2(sample_file, target_sample)
+                except Exception:
+                    pass

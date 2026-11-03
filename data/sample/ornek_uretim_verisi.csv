@@ -1,0 +1,11 @@
+Tarih;Vardiya;Hat;Makine;Ürün Kodu;Ürün Adı;Planlanan Adet;Gerçekleşen Adet;Sağlam Adet;Fire Adedi;Planlanan Süre (dk);Gerçek Çalışma (dk)
+2026-10-02;Vardiya 1;Enjeksiyon Hattı;ENJ-01;PL-101;Otomotiv Kablo Klipsi;2500;2400;2350;50;480;460
+2026-10-02;Vardiya 1;Enjeksiyon Hattı;ENJ-02;PL-205;Elektrik Sigorta Kutusu Gövde;1800;1450;1370;80;480;390
+2026-10-02;Vardiya 1;CNC Bölümü;CNC-01;TL-401;Hidrolik Valf Gövdesi;600;580;575;5;480;470
+2026-10-02;Vardiya 1;CNC Bölümü;CNC-02;TL-402;Pirinç Rekor Bağlantı;1200;1150;1120;30;480;450
+2026-10-02;Vardiya 1;Pres Hattı;PRS-01;MT-801;Metal Braket L-Tipi;3500;3100;3020;80;480;420
+2026-10-02;Vardiya 2;Enjeksiyon Hattı;ENJ-01;PL-101;Otomotiv Kablo Klipsi;2500;2480;2430;50;480;475
+2026-10-02;Vardiya 2;Enjeksiyon Hattı;ENJ-02;PL-205;Elektrik Sigorta Kutusu Gövde;1800;1300;1180;120;480;360
+2026-10-02;Vardiya 2;CNC Bölümü;CNC-01;TL-401;Hidrolik Valf Gövdesi;600;520;510;10;480;430
+2026-10-02;Vardiya 2;CNC Bölümü;CNC-02;TL-402;Pirinç Rekor Bağlantı;1200;1190;1170;20;480;470
+2026-10-02;Vardiya 2;Pres Hattı;PRS-01;MT-801;Metal Braket L-Tipi;3500;2800;2690;110;480;390

@@ -1,0 +1,6 @@
+Sipariş No;Müşteri Adı;Ürün Kodu;Sipariş Miktarı;Sevk Edilen;Termin Tarihi;Durum
+SIP-2026-081;Borusan Otomotiv Yan Sanayi;PL-101;5000;4880;2026-10-01;PENDING
+SIP-2026-082;Schneider Elektrik San.;PL-205;3500;1500;2026-10-02;PENDING
+SIP-2026-083;Festool Makine A.Ş.;TL-401;1200;1200;2026-10-02;DELIVERED
+SIP-2026-084;ECA Pres Valf Grubu;TL-402;2400;2350;2026-10-03;PENDING
+SIP-2026-085;Tofaş Türk Otomobil Fab.;MT-801;7000;5500;2026-10-04;PENDING

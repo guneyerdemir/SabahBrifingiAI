@@ -1,0 +1,8 @@
+Tarih;Vardiya;Makine;Kategori;Duruş Nedeni;Duruş Süresi (dk)
+2026-10-02;Vardiya 1;ENJ-02;UNPLANNED;Kalıp Sıcaklık Kontrol Cihazı Arızası;65
+2026-10-02;Vardiya 1;ENJ-02;UNPLANNED;Hammadde Tıkanması / Dozaj Hatası;25
+2026-10-02;Vardiya 1;PRS-01;SETUP;Kalıp Değişimi ve Ayar;60
+2026-10-02;Vardiya 2;ENJ-02;UNPLANNED;Rezistans Yanması;85
+2026-10-02;Vardiya 2;ENJ-02;UNPLANNED;Hammadde Tıkanması / Dozaj Hatası;35
+2026-10-02;Vardiya 2;PRS-01;UNPLANNED;Sürücü Besleme Sensörü Hatası;45
+2026-10-02;Vardiya 2;CNC-01;BREAK;Planlı Bakım ve Yağlama;30
