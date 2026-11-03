@@ -1,0 +1,246 @@
+"""
+SabahBrifingiAI Retail Edition — Sabah Yönetici Brifingi Oluşturucu
+Çok şubeli şarküteri zincirleri için deterministik KPI'ları, şube karşılaştırmasını,
+çift kârlılık göstergelerini, SKT risklerini ve öncelikli aksiyonları derler.
+Eksik veri durumunu şeffafça işaretler, asla tahmin veya uydurma veri üretmez.
+"""
+
+from decimal import Decimal
+from datetime import date, datetime, timedelta
+from typing import Dict, List, Any, Optional
+from sqlalchemy.orm import Session
+from sqlalchemy import func
+
+from backend.app.core.types import UnitConverter
+from backend.app.models.retail import (
+    Branch, Product, ProductBatch, SalesTransaction, SpoilageRecord,
+    CuttingAndPrepLog, StockTransfer
+)
+from backend.app.analytics.retail_kpi_engine import calculate_branch_daily_kpis
+
+
+def generate_retail_morning_briefing(
+    db: Session,
+    tenant_id: str,
+    target_date: Optional[date] = None,
+    sync_grace_hours: int = 12
+) -> Dict[str, Any]:
+    """
+    Belirli bir gün için tüm şubelerin verilerini toplayarak
+    Sabah Yönetici Brifingi rapor modelini üretir.
+    """
+    if target_date is None:
+        target_date = date.today() - timedelta(days=1)
+
+    all_branches = db.query(Branch).filter(
+        Branch.tenant_id == tenant_id,
+        Branch.is_active == True
+    ).order_by(Branch.code.asc()).all()
+
+    now = datetime.utcnow()
+    branch_summaries = []
+    missing_branches = []
+    healthy_branches = []
+
+    chain_gross = Decimal("0.00")
+    chain_net = Decimal("0.00")
+    chain_vat = Decimal("0.00")
+    chain_cogs = Decimal("0.00")
+    chain_receipts = 0
+    chain_direct_spoilage = Decimal("0.00")
+    chain_prep_loss = Decimal("0.00")
+
+    # 1. Şube Düzeyinde Veri Toplama ve Senkronizasyon Durumu
+    for branch in all_branches:
+        # Son senkronizasyon kontrolü
+        is_delayed = False
+        last_sync = branch.last_sync_at
+        if not last_sync or (now - last_sync) > timedelta(hours=sync_grace_hours):
+            # Hedef tarihte satış kaydı var mı kontrol et
+            has_sales = db.query(SalesTransaction.id).filter(
+                SalesTransaction.branch_id == branch.id,
+                func.date(SalesTransaction.transaction_time) == target_date
+            ).first() is not None
+
+            if not has_sales:
+                is_delayed = True
+
+        if is_delayed:
+            missing_branches.append({
+                "branch_id": branch.id,
+                "branch_code": branch.code,
+                "branch_name": branch.name,
+                "city": branch.city,
+                "last_sync_at": last_sync.isoformat() if last_sync else None,
+                "status": "EKSIK_VERI",
+                "message": f"{branch.name}: Veri akışı gecikti / dün için veri iletilmedi."
+            })
+            continue
+
+        # Şube KPI hesaplaması
+        kpi = calculate_branch_daily_kpis(db, branch.id, target_date)
+        target_turnover = branch.target_daily_turnover
+        attainment_pct = Decimal("0.00")
+        if target_turnover > Decimal("0.00"):
+            attainment_pct = UnitConverter.round_currency((kpi["gross_turnover"] / target_turnover) * Decimal("100.00"))
+
+        kpi["branch_name"] = branch.name
+        kpi["branch_code"] = branch.code
+        kpi["target_turnover"] = target_turnover
+        kpi["attainment_pct"] = attainment_pct
+        kpi["status"] = "GUNCEL"
+
+        branch_summaries.append(kpi)
+        healthy_branches.append(branch)
+
+        # Zincir toplamlarına ekle
+        chain_gross += kpi["gross_turnover"]
+        chain_net += kpi["net_sales_ex_vat"]
+        chain_vat += kpi["vat_amount"]
+        chain_cogs += kpi["cogs_fefo"]
+        chain_receipts += kpi["receipt_count"]
+        chain_direct_spoilage += kpi["direct_spoilage_cost"]
+        chain_prep_loss += kpi["prep_loss_capitalized_cost"]
+
+    # 2. Zincir Düzeyinde Çift Kârlılık Göstergesi
+    chain_sales_profit = chain_net - chain_cogs
+    chain_sales_margin_pct = (chain_sales_profit / chain_net * Decimal("100.00")) if chain_net > 0 else Decimal("0.00")
+    chain_sales_margin_pct = UnitConverter.round_currency(chain_sales_margin_pct)
+
+    chain_op_profit = chain_sales_profit - chain_direct_spoilage
+    chain_op_margin_pct = (chain_op_profit / chain_net * Decimal("100.00")) if chain_net > 0 else Decimal("0.00")
+    chain_op_margin_pct = UnitConverter.round_currency(chain_op_margin_pct)
+
+    chain_direct_spoilage_rate = (chain_direct_spoilage / chain_net * Decimal("100.00")) if chain_net > 0 else Decimal("0.00")
+    chain_direct_spoilage_rate = UnitConverter.round_currency(chain_direct_spoilage_rate)
+
+    chain_avg_basket = (chain_gross / Decimal(str(chain_receipts))) if chain_receipts > 0 else Decimal("0.00")
+    chain_avg_basket = UnitConverter.round_currency(chain_avg_basket)
+
+    # 3. Şube Karşılaştırma Sıralaması (Ciro ve Operasyonel Kârlılığa Göre)
+    ranked_by_turnover = sorted(branch_summaries, key=lambda x: x["gross_turnover"], reverse=True)
+    best_branch = ranked_by_turnover[0]["branch_name"] if ranked_by_turnover else "Veri Yok"
+    lowest_branch = ranked_by_turnover[-1]["branch_name"] if ranked_by_turnover else "Veri Yok"
+
+    # 4. SKT Risk Radarı (<3 Gün Kırmızı, <7 Gün Sarı, Geçmiş Gri)
+    today = date.today()
+    in_3_days = today + timedelta(days=3)
+    in_7_days = today + timedelta(days=7)
+
+    critical_batches = db.query(ProductBatch).filter(
+        ProductBatch.tenant_id == tenant_id,
+        ProductBatch.is_active == True,
+        ProductBatch.current_quantity > Decimal("0.000"),
+        ProductBatch.expiration_date <= in_7_days
+    ).order_by(ProductBatch.expiration_date.asc()).all()
+
+    skt_alerts = []
+    for b in critical_batches:
+        days_left = (b.expiration_date - today).days
+        severity = "EXPIRED" if days_left < 0 else ("CRITICAL" if days_left <= 3 else "WARNING")
+        prod = db.query(Product).filter(Product.id == b.product_id).first()
+        br = db.query(Branch).filter(Branch.id == b.branch_id).first()
+        
+        skt_alerts.append({
+            "batch_id": b.id,
+            "batch_code": b.batch_code,
+            "branch_name": br.name if br else "Bilinmeyen Şube",
+            "product_name": prod.name if prod else "Bilinmeyen Ürün",
+            "current_quantity": b.current_quantity,
+            "expiration_date": b.expiration_date.isoformat(),
+            "days_left": days_left,
+            "severity": severity,
+            "total_risk_tl": UnitConverter.round_currency(b.current_quantity * b.unit_cost_ex_vat)
+        })
+
+    # 5. Öncelikli Yönetici Aksiyonları (P1/P2/P3 Kural Motoru)
+    actions = []
+
+    # Aksiyon 1: Eksik veri uyarısı
+    if missing_branches:
+        actions.append({
+            "priority": "P1_URGENT",
+            "title": "Şube Veri İletim Kesintisi",
+            "affected_entity": f"{len(missing_branches)} Şube ({', '.join([m['branch_name'] for m in missing_branches])})",
+            "problem": "Belirtilen şubelerin dün geceki satış/stok verileri merkeze ulaşmadı.",
+            "impact": "Merkezi ciro ve kâr raporları eksik şubeler hariç hesaplanmıştır.",
+            "action": "Şube müdürleriyle iletişime geçilmeli, yerel internet veya outbox kuyruğu kontrol edilmelidir.",
+            "responsible_role": "Bilgi İşlem / Bölge Müdürü"
+        })
+
+    # Aksiyon 2: SKT'si 3 günden az kalan kritik partiler
+    urgent_skt = [s for s in skt_alerts if s["severity"] in ["CRITICAL", "EXPIRED"]]
+    if urgent_skt:
+        top_risk = urgent_skt[0]
+        tot_risk_tl = sum((s["total_risk_tl"] for s in urgent_skt), Decimal("0.00"))
+        actions.append({
+            "priority": "P1_URGENT",
+            "title": "SKT Kritik Ürün Tüketim / İndirim Aksiyonu",
+            "affected_entity": f"{top_risk['branch_name']} — {top_risk['product_name']}",
+            "problem": f"SKT'si 3 günden az kalan {len(urgent_skt)} parti ürün bulunmaktadır (Toplam Risk: {tot_risk_tl:,.2f} TL).",
+            "impact": "Zamanında satılmazsa doğrudan fire maliyeti olarak operasyonel kârı eritecektir.",
+            "action": "Acil tezgâh tadım/tanıtım indirimi uygulanmalı veya hızlı satan şubeye transfer edilmelidir.",
+            "responsible_role": "Şube Müdürü / Satış Sorumlusu"
+        })
+
+    # Aksiyon 3: Yüksek fire veren şubeler
+    high_spoilage_branches = [b for b in branch_summaries if b["direct_spoilage_rate_pct"] > Decimal("4.00")]
+    for h in high_spoilage_branches:
+        actions.append({
+            "priority": "P2_HIGH",
+            "title": f"Yüksek Doğrudan Fire Oranı ({h['branch_name']})",
+            "affected_entity": h["branch_name"],
+            "problem": f"Şube doğrudan fire oranı %{h['direct_spoilage_rate_pct']} seviyesine ulaşmıştır (Kayıp: {h['direct_spoilage_cost']:,.2f} TL).",
+            "impact": "Satış brüt kârı yüksek olmasına rağmen operasyonel brüt kâr marjını düşürmüştür.",
+            "action": "Soğuk dolap sıcaklık ayarları ve tezgâh kesim hijyen kuralları denetlenmelidir.",
+            "responsible_role": "Şube Müdürü / Kalite Sorumlusu"
+        })
+
+    # Aksiyon 4: Hedefin %85 altında kalan şubeler
+    underperforming = [b for b in branch_summaries if b["attainment_pct"] < Decimal("85.00")]
+    for u in underperforming:
+        actions.append({
+            "priority": "P2_HIGH",
+            "title": f"Satış Hedef Gerçekleşme Sapması ({u['branch_name']})",
+            "affected_entity": u["branch_name"],
+            "problem": f"Günlük ciro hedefin gerisinde kalmıştır (Gerçekleşme: %{u['attainment_pct']}).",
+            "impact": "Aylık şube bütçesinin gerisinde kalınma riski.",
+            "action": "Günün yoğun saatlerindeki kasa trafiği ve stok bulunurluğu incelenmelidir.",
+            "responsible_role": "Şube Müdürü"
+        })
+
+    return {
+        "report_date": target_date.isoformat(),
+        "generated_at": datetime.utcnow().isoformat(),
+        "tenant_id": tenant_id,
+        "is_complete_data": len(missing_branches) == 0,
+        "total_branches_count": len(all_branches),
+        "reported_branches_count": len(healthy_branches),
+        "missing_branches": missing_branches,
+        
+        # Zincir Yönetim Özeti
+        "chain_summary": {
+            "gross_turnover": chain_gross,
+            "net_sales_ex_vat": chain_net,
+            "vat_amount": chain_vat,
+            "cogs_fefo": chain_cogs,
+            "receipt_count": chain_receipts,
+            "average_basket_size": chain_avg_basket,
+            "sales_gross_profit": chain_sales_profit,
+            "sales_gross_margin_pct": chain_sales_margin_pct,
+            "direct_spoilage_cost": chain_direct_spoilage,
+            "direct_spoilage_rate_pct": chain_direct_spoilage_rate,
+            "operational_gross_profit": chain_op_profit,
+            "operational_gross_margin_pct": chain_op_margin_pct,
+            "prep_loss_capitalized_cost": chain_prep_loss,
+            "best_branch": best_branch,
+            "lowest_branch": lowest_branch
+        },
+        
+        # Şube Detayları
+        "branches": branch_summaries,
+        
+        # Riskler ve Aksiyonlar
+        "skt_alerts": skt_alerts,
+        "prioritized_actions": actions
+    }
