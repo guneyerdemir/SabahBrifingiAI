@@ -61,9 +61,14 @@ def test_unit_converter_paket_multiplier():
     assert qty == Decimal("0.600")
     assert base_unit == "KG"
 
-    # Multiplier verilmezse hata
+    # Multiplier verilmezse tam sayı paket olarak kabul edilir
+    qty_p, base_p = UnitConverter.validate_and_normalize(quantity=2, unit="PAKET")
+    assert qty_p == Decimal("2")
+    assert base_p == "PAKET"
+
+    # Kesirli paket satılamaz (örn: 2.5 paket)
     with pytest.raises(InvalidUnitQuantityError):
-        UnitConverter.validate_and_normalize(quantity=2, unit="PAKET")
+        UnitConverter.validate_and_normalize(quantity="2.5", unit="PAKET")
 
 
 def test_rounding_standards():

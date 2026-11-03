@@ -122,16 +122,18 @@ class UnitConverter:
             return qty, "KG"
 
         if u in ("PAKET", "KOLI"):
-            if pack_multiplier is None:
-                raise InvalidUnitQuantityError(f"{u} birimi için ürün kartında dönüşüm katsayısı (pack_multiplier) zorunludur.")
-            mult = cls.to_decimal(pack_multiplier)
-            if mult <= Decimal("0"):
-                raise InvalidUnitQuantityError("Dönüşüm katsayısı pozitif olmalıdır.")
-            base_qty = qty * mult
-            target_base = pack_base_unit.upper().strip()
-            if target_base == "ADET" and (base_qty % Decimal("1") != Decimal("0")):
-                raise InvalidUnitQuantityError(f"Paket açılımında ADET tam sayı çıkmalıdır: {base_qty}")
-            return base_qty, target_base
+            if qty % Decimal("1") != Decimal("0"):
+                raise InvalidUnitQuantityError(f"{u} birimi için miktar tam sayı olmalıdır: {qty}")
+            if pack_multiplier is not None:
+                mult = cls.to_decimal(pack_multiplier)
+                if mult <= Decimal("0"):
+                    raise InvalidUnitQuantityError("Dönüşüm katsayısı pozitif olmalıdır.")
+                base_qty = qty * mult
+                target_base = pack_base_unit.upper().strip()
+                if target_base == "ADET" and (base_qty % Decimal("1") != Decimal("0")):
+                    raise InvalidUnitQuantityError(f"Paket açılımında ADET tam sayı çıkmalıdır: {base_qty}")
+                return base_qty, target_base
+            return qty, u
 
         raise InvalidUnitQuantityError(f"Desteklenmeyen birim türü: {u}")
 
