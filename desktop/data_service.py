@@ -342,3 +342,96 @@ class DataService:
             return str(pdf_path)
         finally:
             db.close()
+
+    # =========================================================================
+    # RETAIL EDITION METOTLARI
+    # =========================================================================
+
+    @staticmethod
+    def get_retail_tenant_id() -> Optional[str]:
+        db = SessionLocal()
+        try:
+            from backend.app.models.retail import RetailTenant
+            t = db.query(RetailTenant).first()
+            return t.id if t else None
+        finally:
+            db.close()
+
+    @staticmethod
+    def get_retail_latest_date() -> date:
+        db = SessionLocal()
+        try:
+            from backend.app.models.retail import SalesTransaction
+            max_dt = db.query(func.max(SalesTransaction.transaction_time)).scalar()
+            if max_dt:
+                return max_dt.date()
+            return date.today() - timedelta(days=1)
+        finally:
+            db.close()
+
+    @staticmethod
+    def get_retail_briefing(target_date: Optional[date] = None, sync_grace_hours: int = 12) -> Dict[str, Any]:
+        db = SessionLocal()
+        try:
+            from backend.app.models.retail import RetailTenant
+            from backend.app.reporting.retail_briefing_generator import generate_retail_morning_briefing
+            tenant = db.query(RetailTenant).first()
+            if not tenant:
+                raise ValueError("Perakende kiracısı bulunamadı. Lütfen tohumlama scriptini çalıştırın.")
+            if target_date is None:
+                target_date = DataService.get_retail_latest_date()
+            return generate_retail_morning_briefing(db, tenant.id, target_date, sync_grace_hours)
+        finally:
+            db.close()
+
+    @staticmethod
+    def export_retail_pdf(target_date: Optional[date] = None, output_path: Optional[Path] = None) -> str:
+        db = SessionLocal()
+        try:
+            from backend.app.models.retail import RetailTenant
+            from backend.app.reporting.retail_briefing_generator import generate_retail_morning_briefing
+            from backend.app.reporting.retail_pdf_exporter import export_retail_briefing_to_pdf
+            tenant = db.query(RetailTenant).first()
+            if not tenant:
+                raise ValueError("Perakende kiracısı bulunamadı.")
+            if target_date is None:
+                target_date = DataService.get_retail_latest_date()
+            briefing = generate_retail_morning_briefing(db, tenant.id, target_date)
+            out_file = export_retail_briefing_to_pdf(briefing, output_path=output_path, tenant_name=tenant.name)
+            return str(out_file)
+        finally:
+            db.close()
+
+    @staticmethod
+    def get_retail_branches() -> List[Dict[str, Any]]:
+        db = SessionLocal()
+        try:
+            from backend.app.models.retail import Branch
+            branches = db.query(Branch).filter(Branch.is_active == True).order_by(Branch.name.asc()).all()
+            return [
+                {
+                    "id": b.id,
+                    "code": b.code,
+                    "name": b.name,
+                    "city": b.city,
+                    "target_turnover": float(b.target_daily_turnover)
+                }
+                for b in branches
+            ]
+        finally:
+            db.close()
+
+    @staticmethod
+    def parse_and_commit_retail_excel(file_path: Path, branch_id: str, cashier: str = "DesktopUser") -> Dict[str, Any]:
+        db = SessionLocal()
+        try:
+            from backend.app.models.retail import RetailTenant
+            from backend.app.adapters.retail_excel_adapter import RetailExcelAdapter
+            tenant = db.query(RetailTenant).first()
+            if not tenant:
+                raise ValueError("Perakende kiracısı bulunamadı.")
+            parsed = RetailExcelAdapter.parse_and_validate(file_path)
+            res = RetailExcelAdapter.commit_to_database(db, parsed, tenant.id, branch_id, imported_by=cashier)
+            return res
+        finally:
+            db.close()

@@ -22,6 +22,9 @@ from desktop.views.orders_view import OrdersView
 from desktop.views.briefing_view import BriefingView
 from desktop.dialogs.upload_dialog import UploadDialog
 from desktop.dialogs.settings_dialog import SettingsDialog
+from desktop.dialogs.retail_manual_sales_dialog import RetailManualSalesDialog
+from desktop.dialogs.retail_spoilage_dialog import RetailSpoilageDialog
+from desktop.dialogs.retail_prep_dialog import RetailPrepDialog
 
 class MainWindow(QMainWindow):
     def __init__(self):
@@ -34,7 +37,11 @@ class MainWindow(QMainWindow):
         self.setStyleSheet(MAIN_STYLESHEET)
 
         # En son tarihi tespit et
-        self.current_date = DataService.get_latest_date()
+        if DataService.get_retail_tenant_id():
+            self.current_date = DataService.get_retail_latest_date()
+            self.setWindowTitle("Sabah Brifingi AI — Retail Edition (Çok Şubeli Şarküteri Yönetimi)")
+        else:
+            self.current_date = DataService.get_latest_date()
 
         self._init_ui()
 
@@ -93,8 +100,23 @@ class MainWindow(QMainWindow):
         root_layout.addWidget(content_area)
 
     def _on_page_changed(self, index: int):
-        if index == 5: # Ayarlar butonu tıklandıysa diyalog aç
+        if index == 5: # Ayarlar butonu
             dlg = SettingsDialog(self)
+            dlg.exec()
+            self.sidebar._set_active(self.stack.currentIndex())
+        elif index == 6: # Manuel Kasa / Satış
+            dlg = RetailManualSalesDialog(self)
+            dlg.sales_saved.connect(lambda: self.briefing_view.refresh_data(self.current_date))
+            dlg.exec()
+            self.sidebar._set_active(self.stack.currentIndex())
+        elif index == 7: # Fire & Zayiat
+            dlg = RetailSpoilageDialog(self)
+            dlg.spoilage_saved.connect(lambda: self.briefing_view.refresh_data(self.current_date))
+            dlg.exec()
+            self.sidebar._set_active(self.stack.currentIndex())
+        elif index == 8: # Kesim & Reçete Dönüşümü
+            dlg = RetailPrepDialog(self)
+            dlg.prep_saved.connect(lambda: self.briefing_view.refresh_data(self.current_date))
             dlg.exec()
             self.sidebar._set_active(self.stack.currentIndex())
         else:

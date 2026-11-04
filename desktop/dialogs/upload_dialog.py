@@ -10,9 +10,12 @@ from PySide6.QtWidgets import (
 )
 from PySide6.QtCore import Qt, Signal
 from desktop.theme import AMBER_ACCENT, DARK_SIDEBAR_BG
+from desktop.data_service import DataService
 from backend.app.adapters.excel_adapter import ExcelAdapter
+from backend.app.adapters.retail_excel_adapter import RetailExcelAdapter
 from backend.app.models.base import SessionLocal
 from backend.app.models.production import Tenant, UploadBatch, ProductionRecord, DowntimeRecord, OrderRecord
+from backend.app.models.retail import Branch
 
 class UploadDialog(QDialog):
     upload_success = Signal()
@@ -130,6 +133,36 @@ class UploadDialog(QDialog):
         if not self.selected_file:
             return
 
+        # 1. Retail Edition Kontrolü
+        retail_tenant_id = DataService.get_retail_tenant_id()
+        if retail_tenant_id:
+            try:
+                parsed = RetailExcelAdapter.parse_and_validate(Path(self.selected_file))
+                if parsed.get("valid_rows_count", 0) > 0:
+                    db = SessionLocal()
+                    try:
+                        branch = db.query(Branch).filter(Branch.is_active == True).first()
+                        if branch:
+                            res = RetailExcelAdapter.commit_to_database(
+                                db, parsed, retail_tenant_id, branch.id, imported_by="DesktopUser"
+                            )
+                            QMessageBox.information(
+                                self, "Başarılı",
+                                f"Şarküteri Satışları İçe Aktarıldı!\n\n"
+                                f"Dosya: {parsed['file_name']}\n"
+                                f"Kaydedilen Fiş: {res['committed_receipts_count']}\n"
+                                f"Toplam Ciro: ₺ {parsed['total_net_turnover']:,.2f}\n"
+                                f"FEFO Tahsis Edilen SMM: ₺ {res['total_cogs']:,.2f}"
+                            )
+                            self.upload_success.emit()
+                            self.accept()
+                            return
+                    finally:
+                        db.close()
+            except Exception as e:
+                print(f"Retail adapter fallback: {e}")
+
+        # 2. Üretim Modu Fallback
         try:
             adapter = ExcelAdapter(self.selected_file)
             insp = adapter.inspect()

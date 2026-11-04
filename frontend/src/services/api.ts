@@ -195,3 +195,67 @@ export async function saveCalendarConfig(config: any): Promise<any> {
   if (!res.ok) throw new Error('Takvim ayarları kaydedilemedi.');
   return res.json();
 }
+
+// --- Retail Edition API Uç Noktaları ---
+export async function fetchRetailBriefing(targetDate?: string): Promise<any> {
+  const url = targetDate 
+    ? `${API_BASE}/retail/briefing/latest?target_date=${targetDate}`
+    : `${API_BASE}/retail/briefing/latest`;
+  const res = await fetch(url);
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'Perakende sabah brifingi alınamadı.' }));
+    throw new Error(err.detail || 'Perakende sabah brifingi alınamadı.');
+  }
+  return res.json();
+}
+
+export function getRetailPdfUrl(targetDate?: string): string {
+  return targetDate 
+    ? `${API_BASE}/retail/briefing/pdf?target_date=${targetDate}`
+    : `${API_BASE}/retail/briefing/pdf`;
+}
+
+export async function fetchRetailBranches(): Promise<any[]> {
+  const res = await fetch(`${API_BASE}/retail/branches`);
+  if (!res.ok) throw new Error('Şubeler alınamadı.');
+  return res.json();
+}
+
+export async function postRetailManualSale(saleData: any): Promise<any> {
+  const res = await fetch(`${API_BASE}/retail/manual-sales`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(saleData),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'Manuel satış kaydedilemedi.' }));
+    throw new Error(err.detail || 'Manuel satış kaydedilemedi.');
+  }
+  return res.json();
+}
+
+export async function postRetailSpoilage(spoilageData: any): Promise<any> {
+  const res = await fetch(`${API_BASE}/retail/spoilage`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(spoilageData),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'Fire kaydı oluşturulamadı.' }));
+    throw new Error(err.detail || 'Fire kaydı oluşturulamadı.');
+  }
+  return res.json();
+}
+
+export async function postRetailCuttingPrep(prepData: any): Promise<any> {
+  const res = await fetch(`${API_BASE}/retail/cutting-prep`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(prepData),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'Kesim ve hazırlık kaydı oluşturulamadı.' }));
+    throw new Error(err.detail || 'Kesim ve hazırlık kaydı oluşturulamadı.');
+  }
+  return res.json();
+}

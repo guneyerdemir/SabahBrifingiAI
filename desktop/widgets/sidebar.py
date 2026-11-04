@@ -46,6 +46,9 @@ class SidebarWidget(QWidget):
             ("📦", "Ürün - Stok Eğrisi", 2),
             ("📋", "Sipariş Takip Ekranı", 3),
             ("📄", "Sabah Brifingi (A4)", 4),
+            ("🛒", "Kasa / Satış Girişi", 6),
+            ("🗑️", "Fire / Zayiat Girişi", 7),
+            ("🔪", "Kesim & Reçete", 8),
             ("⚙️", "Ayarlar & ERP", 5),
         ]
 

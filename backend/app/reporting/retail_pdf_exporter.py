@@ -50,11 +50,14 @@ class NumberedCanvas(object):
 
 def export_retail_briefing_to_pdf(
     briefing: Dict[str, Any],
-    ai_narrative: str,
+    ai_narrative: Optional[str] = None,
     output_path: Optional[Path] = None,
     tenant_name: str = "Gourmet Şarküteri A.Ş."
 ) -> Path:
     """Sabah Brifingi PDF çıktısını oluşturur ve dosya yolunu döner."""
+    if ai_narrative is None:
+        from backend.app.reporting.retail_ai_narrative import generate_internal_retail_nlg
+        ai_narrative = generate_internal_retail_nlg(briefing)
     rep_date_str = briefing.get("report_date", "").replace("-", "")
     if output_path is None:
         reports_dir = settings.STORAGE_DIR / "pdf_reports"

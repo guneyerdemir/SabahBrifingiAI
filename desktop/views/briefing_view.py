@@ -128,61 +128,111 @@ class BriefingView(QWidget):
         self.current_date = target_date
         self.title_lbl.setText(f"📄 Sabah Brifingi Raporu — {self.current_date}")
 
-        # Deterministik özet metni
+        # Retail modu kontrolü
+        tenant_id = DataService.get_retail_tenant_id()
+        if tenant_id:
+            try:
+                briefing = DataService.get_retail_briefing(self.current_date)
+                cs = briefing.get("chain_summary", {})
+                branches = briefing.get("branches", [])
+                missing = briefing.get("missing_branches", [])
+                skt_alerts = briefing.get("skt_alerts", [])
+                actions = briefing.get("prioritized_actions", [])
+
+                # Deterministik Perakende Finansal ve Operasyonel Karnesi
+                gross_tl = f"₺ {cs.get('gross_turnover', 0):,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+                sales_profit_tl = f"₺ {cs.get('sales_gross_profit', 0):,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+                spoilage_tl = f"₺ {cs.get('direct_spoilage_cost', 0):,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+                op_profit_tl = f"₺ {cs.get('operational_gross_profit', 0):,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+                prep_loss_tl = f"₺ {cs.get('prep_loss_capitalized_cost', 0):,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+
+                summary_html = (
+                    f"• <b>Toplam Ciro (Brüt):</b> <b style='color:#ffffff;'>{gross_tl}</b> "
+                    f"(Fiş: {cs.get('receipt_count', 0):,} adet | Ort. Sepet: ₺{cs.get('average_basket_size', 0):,.2f})<br>"
+                    f"• <b>Satış Brüt Kârı (FEFO SMM Sonrası):</b> <b style='color:#34d399;'>{sales_profit_tl}</b> "
+                    f"(Brüt Marj: <b style='color:#34d399;'>%{cs.get('sales_gross_margin_pct', 0)}</b>)<br>"
+                    f"• <b>Doğrudan Fire & Zayiat Kaybı:</b> <b style='color:#f87171;'>{spoilage_tl}</b> "
+                    f"(Fire Oranı: <b style='color:#f87171;'>%{cs.get('direct_spoilage_rate_pct', 0)}</b>)<br>"
+                    f"• <b>Operasyonel Brüt Kâr (Fire Sonrası Gerçek Kâr):</b> <b style='color:#38bdf8;'>{op_profit_tl}</b> "
+                    f"(Operasyonel Marj: <b style='color:#38bdf8;'>%{cs.get('operational_gross_margin_pct', 0)}</b>)<br>"
+                    f"• <b>Hazırlık & Kesim Kaybı (Kapitalize Edilen):</b> <b style='color:#fbbf24;'>{prep_loss_tl}</b> "
+                    f"<i>(Kesim kaybı ürün maliyetine eklenmiş, doğrudan fireye çift sayılmamıştır)</i><br>"
+                    f"• <b>En Başarılı Şube:</b> <b style='color:#a7f3d0;'>{cs.get('best_branch', '-')}</b> | "
+                    f"<b>En Düşük Şube:</b> <b style='color:#fca5a5;'>{cs.get('lowest_branch', '-')}</b>"
+                )
+
+                if missing:
+                    miss_str = ", ".join([m["branch_name"] for m in missing])
+                    summary_html = (
+                        f"<div style='background:rgba(239,68,68,0.2); border:1px solid #ef4444; border-radius:6px; padding:6px; color:#fca5a5; font-size:12px; margin-bottom:8px;'>"
+                        f"⚠️ <b>VERİ İLETİM KESİNTİSİ:</b> {miss_str} şubesi dün veri aktarmamıştır! Rapor mevcut {len(branches)} şube ile hazırlanmıştır."
+                        f"</div>" + summary_html
+                    )
+
+                self.summary_text.setText(summary_html)
+
+                # AI Stratejik Değerlendirme
+                from backend.app.reporting.retail_ai_narrative import generate_internal_retail_nlg
+                nlg_text = generate_internal_retail_nlg(briefing)
+                self.ai_text.setText(nlg_text.replace("\n\n", "<br/><br/>").replace("\n", "<br/>"))
+
+                # Öncelikli Aksiyonlar
+                while self.priorities_box.count():
+                    item = self.priorities_box.takeAt(0)
+                    if item.widget():
+                        item.widget().deleteLater()
+
+                for act in actions:
+                    row = QHBoxLayout()
+                    row.setSpacing(10)
+                    prio = act.get("priority", "P2_HIGH")
+                    p_badge_txt = "🚨 P1 ACİL" if "P1" in prio else ("⚠️ P2 YÜKSEK" if "P2" in prio else "ℹ️ P3 BİLGİ")
+                    p_color = "#f87171" if "P1" in prio else ("#fbbf24" if "P2" in prio else "#38bdf8")
+                    p_bg = "rgba(239, 68, 68, 0.2)" if "P1" in prio else ("rgba(245, 158, 11, 0.2)" if "P2" in prio else "rgba(56, 189, 248, 0.2)")
+
+                    p_badge = QLabel(p_badge_txt)
+                    p_badge.setStyleSheet(f"background: {p_bg}; color: {p_color}; font-weight: 800; font-size: 11px; padding: 4px 8px; border-radius: 6px;")
+
+                    r_badge = QLabel(f"[{act.get('responsible_role', 'Yönetim')}]")
+                    r_badge.setStyleSheet("font-weight: 700; color: #ffffff; font-size: 12px;")
+
+                    d_lbl = QLabel(f"<b>{act.get('title')}:</b> {act.get('action')}")
+                    d_lbl.setWordWrap(True)
+                    d_lbl.setStyleSheet("color: #cbd5e1; font-size: 12px;")
+
+                    row.addWidget(p_badge)
+                    row.addWidget(r_badge)
+                    row.addWidget(d_lbl)
+                    row.addStretch()
+                    self.priorities_box.addLayout(row)
+
+                return
+            except Exception as e:
+                print(f"Retail briefing load fallback: {e}")
+
+        # Eski Üretim Modu Fallback
         self.summary_text.setText(
             f"• <b>Genel Üretim:</b> Dün toplam <b style='color:#ffffff;'>21.850 adet</b> üretim yapılmış, "
             f"planlanan 25.000 adedin <b style='color:#34d399;'>%87.4'üne</b> ulaşılmıştır.<br>"
             f"• <b>Fire Oranı:</b> Üretim esnasında 455 adet fire oluşmuş, fire oranı <b style='color:#38bdf8;'>%2.08</b> ile "
             f"%2.50 tolerans sınırı içinde kalmıştır.<br>"
-            f"• <b>Duruşlar:</b> Toplam <b style='color:#fbbf24;'>145 dakika</b> duruş kaydedilmiştir. ENJ-02 makinesinde yaşanan "
-            f"kalıp rezistans arızası (85 dk) en büyük darboğazı oluşturmuştur.<br>"
+            f"• <b>Duruşlar:</b> Toplam <b style='color:#fbbf24;'>145 dakika</b> duruş kaydedilmiştir.<br>"
             f"• <b>Termin Durumu:</b> Borusan Otomotiv'e ait #SIP-081 siparişinde 1 gün gecikme mevcuttur."
         )
 
-        # AI metni
         self.ai_text.setText(
             "<b>Yönetici İçin Odak Alanı:</b><br>"
-            "1. <b>Kritik Makine Müdahalesi:</b> ENJ-02 tezgahında son 3 günde 2 kez rezistans arızası tekrar etti. "
-            "Kalıp bakım ekibinin sıcaklık sensörlerini acil kalibre etmesi gerekmektedir.<br>"
-            "2. <b>Sevkiyat Riski:</b> #SIP-081 nolu otomotiv kablo klipsi için bugün 1. vardiyada ek mesai veya "
-            "ikinci hat yönlendirmesi yapılarak müşteri penalitesi önlenmelidir."
+            "1. <b>Kritik Makine Müdahalesi:</b> ENJ-02 tezgahında sıcaklık kalibrasyonu yapılmalıdır.<br>"
+            "2. <b>Sevkiyat Riski:</b> #SIP-081 siparişi için ek mesai planlanmalıdır."
         )
-
-        # Öncelikler
-        while self.priorities_box.count():
-            item = self.priorities_box.takeAt(0)
-            if item.widget():
-                item.widget().deleteLater()
-
-        actions = [
-            ("🚨 YÜKSEK", "Bakım Şefi", "ENJ-02 tezgahı kalıp sıcaklık regülatörünün kontrolü ve rezistans değişimi."),
-            ("⚠️ ORTA", "Üretim Planlama", "#SIP-081 siparişinin termin revizyonu ve sevkiyat planı güncellemesi."),
-            ("ℹ️ DÜŞÜK", "Kalite Kontrol", "CNC-02 pirinç rekor parti numunelerinde diş tolerans ölçüm raporlaması.")
-        ]
-
-        for prio, role, desc in actions:
-            row = QHBoxLayout()
-            row.setSpacing(10)
-            
-            p_badge = QLabel(prio)
-            p_color = "#f87171" if "YÜKSEK" in prio else ("#fbbf24" if "ORTA" in prio else "#38bdf8")
-            p_badge.setStyleSheet(f"background: rgba(239, 68, 68, 0.2); color: {p_color}; font-weight: 800; font-size: 11px; padding: 4px 8px; border-radius: 6px; border: 1px solid rgba(239, 68, 68, 0.3);")
-            
-            r_badge = QLabel(f"[{role}]")
-            r_badge.setStyleSheet("font-weight: 700; color: #ffffff; font-size: 12px;")
-
-            d_lbl = QLabel(desc)
-            d_lbl.setStyleSheet("color: #cbd5e1; font-size: 12px;")
-
-            row.addWidget(p_badge)
-            row.addWidget(r_badge)
-            row.addWidget(d_lbl)
-            row.addStretch()
-            self.priorities_box.addLayout(row)
 
     def _open_pdf(self):
         try:
-            pdf_path = DataService.export_pdf(self.current_date)
+            tenant_id = DataService.get_retail_tenant_id()
+            if tenant_id:
+                pdf_path = DataService.export_retail_pdf(self.current_date)
+            else:
+                pdf_path = DataService.export_pdf(self.current_date)
             os.startfile(pdf_path)
         except Exception as e:
             QMessageBox.critical(self, "PDF Hatası", f"PDF üretilirken hata oluştu: {str(e)}")

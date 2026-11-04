@@ -31,6 +31,8 @@ def generate_retail_morning_briefing(
     """
     if target_date is None:
         target_date = date.today() - timedelta(days=1)
+    elif isinstance(target_date, str):
+        target_date = datetime.strptime(target_date[:10], "%Y-%m-%d").date()
 
     all_branches = db.query(Branch).filter(
         Branch.tenant_id == tenant_id,
