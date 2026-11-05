@@ -127,3 +127,4 @@ def test_commit_parsed_excel_to_db(adapter_session):
     )
     assert commit_res_2["committed_receipts_count"] == 0
     assert session.query(SalesTransaction).count() == db_tx_count
+

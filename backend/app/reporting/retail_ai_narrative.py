@@ -131,3 +131,4 @@ def generate_retail_ai_narrative(
 
     # Güvenli fallback: Dahili Zekâ Motoru
     return generate_internal_retail_nlg(briefing)
+

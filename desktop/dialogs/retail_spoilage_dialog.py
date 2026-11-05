@@ -270,3 +270,4 @@ class RetailSpoilageDialog(QDialog):
             QMessageBox.critical(self, "Hata", f"Fire kaydedilemedi: {str(e)}")
         finally:
             db.close()
+

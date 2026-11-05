@@ -347,3 +347,4 @@ class RetailExcelAdapter:
             "committed_receipts_count": len(created_transactions),
             "total_cogs": total_committed_cogs
         }
+

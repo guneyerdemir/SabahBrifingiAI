@@ -440,3 +440,4 @@ class AuditLog(Base):
     reason = Column(Text, nullable=False)
     ip_address = Column(String(50), nullable=True)
     timestamp = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
+

@@ -75,3 +75,4 @@ def verify_branch_inventory_ledger(db: Session, branch_id: str) -> Dict[str, Any
         "discrepancies_count": len(discrepancies),
         "discrepancies": discrepancies
     }
+

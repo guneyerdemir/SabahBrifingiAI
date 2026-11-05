@@ -489,3 +489,4 @@ def list_retail_branches(
         }
         for b in branches
     ]
+

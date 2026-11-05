@@ -337,3 +337,4 @@ def test_ledger_verifier_consistency(retail_session):
     assert result["is_consistent"] is True
     assert result["status"] == "PERFECT_MATCH"
     assert result["discrepancies_count"] == 0
+

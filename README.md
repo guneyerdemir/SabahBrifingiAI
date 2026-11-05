@@ -46,3 +46,12 @@ Fabrika sahipleri ve genel müdürler; günlük üretim miktarları, hedef gerç
 - `data/storage/`: Yerel SQLite veritabanı (`sabah_brifingi.db`) ve üretilen PDF dosyaları.
 - `docs/`: Mimari tasarım, kurulum kılavuzu ve ERP entegrasyon dokümantasyonu.
 - `scripts/`: Windows tek tıkla çalıştırma ve kurulum betikleri (`baslat_gui.bat`, `baslat.bat`).
+
+Hızlı Başlatma Komutları
+cmd
+# 1. 10 İşletme Senaryosunu Doğrula
+.\.venv\Scripts\python scripts/verify_10_retail_scenarios.py
+# 2. PySide6 Masaüstü Uygulamasını Başlat
+scripts\baslat_gui.bat
+# 3. FastAPI Sunucusunu ve Web Arayüzünü Başlat
+scripts\baslat.bat

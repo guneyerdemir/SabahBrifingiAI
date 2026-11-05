@@ -206,3 +206,4 @@ def calculate_branch_daily_kpis(
         "operational_gross_margin_pct": op_margin_pct,
         "prep_loss_capitalized_cost": prep_loss_cost
     }
+

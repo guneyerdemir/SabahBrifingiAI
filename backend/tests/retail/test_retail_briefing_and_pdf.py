@@ -137,3 +137,4 @@ def test_briefing_generation_and_missing_branch_handling(briefing_session):
     pdf_path = export_retail_briefing_to_pdf(briefing, narrative, output_path=tmp_pdf)
     assert pdf_path.exists()
     assert pdf_path.stat().st_size > 5000 # Gerçek A4 PDF oluşturulduğunu teyit et
+
