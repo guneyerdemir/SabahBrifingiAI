@@ -1,25 +1,65 @@
-# Python
+# Python environments & cache
 .venv/
+venv/
+ENV/
+env/
 __pycache__/
 *.py[cod]
 *$py.class
-*.sqlite
-*.db
+.pytest_cache/
+.coverage
+htmlcov/
 
-# Node & Frontend
-node_modules/
+# Build & packaging artifacts (PyInstaller / setuptools)
+build/
 dist/
-.vite/
+*.spec.bak
+*.egg-info/
+*.egg
 
-# Temporary storage & Uploads
+# Database & storage
+*.sqlite
+*.sqlite3
+*.db
+*.db-journal
+*.db-wal
+data/storage/*.db
+data/storage/*.sqlite
+data/storage/*.lic
+data/storage/*.pdf
 data/storage/temp_uploads/*
 !data/storage/temp_uploads/.gitkeep
-data/storage/*.db
 data/storage/pdf_reports/*
 !data/storage/pdf_reports/.gitkeep
 
-# Environment & IDE
+# Logs & backups
+*.log
+logs/
+*.bak
+*.backup
+*.orig
+*~
+*.swp
+
+# Node & Frontend
+node_modules/
+frontend/dist/
+dist/
+.vite/
+.turbo/
+
+# Environment, secrets & credentials
 .env
+.env.*
+!.env.example
+*.pem
+*.key
+*.cert
+*.pfx
+*.p12
+
+# IDE & OS files
 .idea/
 .vscode/
-*.swp
+.DS_Store
+Thumbs.db
