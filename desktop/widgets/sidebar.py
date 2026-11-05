@@ -39,16 +39,14 @@ class SidebarWidget(QWidget):
         logo_box.addWidget(sub_lbl)
         layout.addLayout(logo_box)
 
-        # 2. Menü Butonları
+        # 2. Menü Butonları (Yönetim, Analiz ve ERP Senkronizasyonu)
         menu_items = [
             ("🏠", "Dashboard (Genel)", 0),
             ("📊", "Hedef & Gerçekleşen", 1),
             ("📦", "Ürün - Stok Eğrisi", 2),
             ("📋", "Sipariş Takip Ekranı", 3),
             ("📄", "Sabah Brifingi (A4)", 4),
-            ("🛒", "Kasa / Satış Girişi", 6),
-            ("🗑️", "Fire / Zayiat Girişi", 7),
-            ("🔪", "Kesim & Reçete", 8),
+            ("📂", "ERP / Excel İçe Aktar", 9),
             ("⚙️", "Ayarlar & ERP", 5),
         ]
 

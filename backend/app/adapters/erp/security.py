@@ -32,7 +32,12 @@ FORBIDDEN_SQL_KEYWORDS = [
     r"\bKILL\b",
     r"\bXP_CMDSHELL\b",
     r"\bSP_EXECUTESQL\b",
+    r"\bINTO\s+(?:OUTFILE|DUMPFILE)\b",
+    r"\bSELECT\s+.*?\bINTO\b",
+    r"\bFOR\s+UPDATE\b",
+    r"\bWITH\s*\(\s*(?:UPDLOCK|XLOCK)\s*\)",
     r";\s*--",  # SQL injection / multi-query separator
+
 ]
 
 COMPILED_FORBIDDEN_PATTERNS = [

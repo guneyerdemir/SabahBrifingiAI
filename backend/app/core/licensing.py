@@ -1,29 +1,40 @@
 """
-Sabah Brifingi AI — Donanım Bazlı Cihaz Kilidi ve Lisanslama Modülü
+Sabah Brifingi AI — Asimetrik Kriptografik (Ed25519) Lisanslama ve Donanım Doğrulama Modülü
 Windows MachineGuid ve donanım kimliği parmak izi ile tek bilgisayar yetkilendirmesi sağlar.
-Kopya koruması ve Faz 2 modül kilitlerini yönetir.
+Özel imzalama anahtarı YALNIZCA üretici tarafında tutulur; istemci uygulamada yalnızca açık anahtar (public key) bulunur.
 """
 
 import os
 import sys
 import json
-import hmac
+import base64
 import hashlib
 import platform
 import uuid
 from pathlib import Path
+from datetime import datetime, date
 from typing import Dict, Any, Optional
+
+from cryptography.hazmat.primitives.asymmetric import ed25519
+from cryptography.hazmat.primitives import serialization
+from cryptography.exceptions import InvalidSignature
 
 from backend.app.core.config import STORAGE_DIR
 
-# Lisans imzalama tuzu (Üreticiye özel gizli anahtar)
-_LICENSE_SECRET = "SABAH_BRIFINGI_ENTERPRISE_KEY_SIGNING_SECRET_2026_TR"
-_HWID_SALT = "SABAH_BRIFINGI_AI_HWID_v1_SALT"
+# Üretici Açık Doğrulama Anahtarı (Ed25519 Public Key - Hex)
+# Gizli imzalama anahtarı istemciye ASLA dahil edilmez.
+VENDOR_PUBLIC_KEY_HEX = os.environ.get(
+    "SBAI_LICENSE_PUBLIC_KEY",
+    "24004ced67cc86bdff8351b3ec1a0b5e019765ab9db7505bdc36ed5460278358"
+)
+
+_HWID_SALT = "SABAH_BRIFINGI_AI_HWID_ED25519_V2"
+
 
 def get_hardware_raw_id() -> str:
-    """Windows Registry MachineGuid ve sistem özelliklerinden tekil donanım kimliği üretir."""
+    """Windows Registry MachineGuid ve sistem özelliklerinden tekil donanım parmak izi üretir."""
     raw_parts = []
-    
+
     # 1. Windows MachineGuid
     if sys.platform.startswith("win"):
         try:
@@ -42,90 +53,148 @@ def get_hardware_raw_id() -> str:
     except Exception:
         pass
 
-    # 3. Bilgisayar Adı ve Platform
+    # 3. Bilgisayar Adı ve Donanım Mimarisi
     raw_parts.append(platform.node())
     raw_parts.append(platform.machine())
 
     combined = "|".join(raw_parts) + _HWID_SALT
     return hashlib.sha256(combined.encode("utf-8")).hexdigest()
 
+
 def get_formatted_hardware_id() -> str:
-    """Kullanıcıya gösterilecek şık, 16 karakterlik donanım kimliği: SB-XXXX-YYYY-ZZZZ-WWWW"""
+    """Kullanıcıya gösterilecek 16 karakterlik donanım kimliği: SB-XXXX-YYYY-ZZZZ-WWWW"""
     raw = get_hardware_raw_id()
     s = raw[:16].upper()
     return f"SB-{s[0:4]}-{s[4:8]}-{s[8:12]}-{s[12:16]}"
 
-def _compute_key(hw_id_clean: str, mode: str) -> str:
-    """HMAC-SHA256 ile donanım kimliğine özel imza üretir."""
-    msg = f"{hw_id_clean}:{mode}".encode("utf-8")
-    sig = hmac.new(_LICENSE_SECRET.encode("utf-8"), msg, hashlib.sha256).hexdigest().upper()
-    return f"SBAI-{sig[0:4]}-{sig[4:8]}-{sig[8:12]}-{sig[12:16]}"
 
-def generate_license_key(formatted_hw_id: str, phase2_enabled: bool = False) -> str:
-    """
-    Belirli bir donanım kimliği için geçerli lisans anahtarı üretir.
-    phase2_enabled=True ise Faz 2 (Ortak Ağ Klasörü İzleyicisi) de aktifleşir.
-    """
-    hw_id_clean = formatted_hw_id.strip().upper()
-    mode = "PHASE2_UNLOCKED" if phase2_enabled else "STANDARD_PHASE1"
-    key = _compute_key(hw_id_clean, mode)
-    if phase2_enabled:
-        return f"SBAI-P2-{key.split('-', 1)[1]}" # SBAI-P2-XXXX-YYYY-ZZZZ-WWWW
-    return key
+def canonical_payload_bytes(payload: Dict[str, Any]) -> bytes:
+    """İmzalama ve doğrulama için tutarlı, sıralı JSON baytları üretir."""
+    clean = {k: v for k, v in payload.items() if k != "signature"}
+    return json.dumps(clean, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
 
-def verify_license_key(formatted_hw_id: str, license_key: str) -> Dict[str, Any]:
-    """Lisans anahtarının geçerliliğini ve Faz 2 yetkisini denetler."""
-    if not license_key:
+
+def get_public_key() -> ed25519.Ed25519PublicKey:
+    """Hex formatındaki açık anahtarı Ed25519PublicKey nesnesine dönüştürür."""
+    pub_bytes = bytes.fromhex(VENDOR_PUBLIC_KEY_HEX)
+    return ed25519.Ed25519PublicKey.from_public_bytes(pub_bytes)
+
+
+def verify_license_signature(license_data: Dict[str, Any]) -> bool:
+    """Lisans verisinin üzerindeki Ed25519 imzasını açık anahtarla doğrular."""
+    sig_hex = license_data.get("signature")
+    if not sig_hex or not isinstance(sig_hex, str):
+        return False
+
+    try:
+        sig_bytes = bytes.fromhex(sig_hex)
+        data_bytes = canonical_payload_bytes(license_data)
+        pub_key = get_public_key()
+        pub_key.verify(sig_bytes, data_bytes)
+        return True
+    except (InvalidSignature, ValueError, Exception):
+        return False
+
+
+def encode_license_token(payload: Dict[str, Any]) -> str:
+    """İmzalı lisans verisini tek satırlık base64 aktivasyon anahtarına dönüştürür."""
+    data_json = json.dumps(payload, ensure_ascii=False)
+    b64 = base64.urlsafe_b64encode(data_json.encode("utf-8")).decode("utf-8")
+    return f"SBAI-LIC-{b64}"
+
+
+def decode_license_token(token: str) -> Optional[Dict[str, Any]]:
+    """Tek satırlık SBAI-LIC-... aktivasyon anahtarını JSON sözlüğe çevirir."""
+    clean = token.strip()
+    if clean.startswith("SBAI-LIC-"):
+        clean = clean[len("SBAI-LIC-"):]
+    try:
+        json_bytes = base64.urlsafe_b64decode(clean.encode("utf-8"))
+        return json.loads(json_bytes.decode("utf-8"))
+    except Exception:
+        # Doğrudan JSON formatında girilmiş olabilir
+        try:
+            return json.loads(token)
+        except Exception:
+            return None
+
+
+def verify_license_key(formatted_hw_id: str, license_key_or_token: str) -> Dict[str, Any]:
+    """
+    Lisans anahtarının / token'ının asimetrik imzasını, donanım eşleşmesini ve geçerlilik süresini denetler.
+    Hiçbir sabit master anahtar veya bypass kabul edilmez.
+    """
+    if not license_key_or_token:
         return {"valid": False, "phase2_unlocked": False, "error": "Lisans anahtarı boş olamaz."}
-    
-    clean_key = license_key.strip().upper()
-    hw_id_clean = formatted_hw_id.strip().upper()
 
-    # Standart Faz 1 doğrulaması
-    expected_std = _compute_key(hw_id_clean, "STANDARD_PHASE1")
-    if clean_key == expected_std:
-        return {"valid": True, "phase2_unlocked": False, "tier": "STANDART (FAZ 1)", "error": None}
+    data = decode_license_token(license_key_or_token)
+    if not data or not isinstance(data, dict):
+        return {"valid": False, "phase2_unlocked": False, "error": "Geçersiz lisans formatı veya bozuk anahtar verisi."}
 
-    # Faz 2 Gelişmiş Kurumsal doğrulaması
-    expected_p2 = f"SBAI-P2-{_compute_key(hw_id_clean, 'PHASE2_UNLOCKED').split('-', 1)[1]}"
-    if clean_key == expected_p2:
-        return {"valid": True, "phase2_unlocked": True, "tier": "KURUMSAL (FAZ 2)", "error": None}
+    # 1. Kriptografik İmza Doğrulaması (Ed25519 Asimetrik)
+    if not verify_license_signature(data):
+        return {"valid": False, "phase2_unlocked": False, "error": "Lisans imzası geçersiz veya değiştirilmiş (Yetkisiz müdahale)."}
 
-    # Geliştirici / Acil Durum Süper Anahtarı
-    if clean_key == "SBAI-MASTER-EMERGENCY-2026":
-        return {"valid": True, "phase2_unlocked": True, "tier": "MASTER YETKİ", "error": None}
+    # 2. Donanım Kimliği Denetimi
+    lic_hwid = str(data.get("hardware_id", "")).strip().upper()
+    req_hwid = formatted_hw_id.strip().upper()
+    if lic_hwid != req_hwid:
+        return {
+            "valid": False,
+            "phase2_unlocked": False,
+            "error": f"Lisans bu bilgisayara ait değil (Lisans HWID: {lic_hwid}, Cihaz: {req_hwid})."
+        }
 
-    return {"valid": False, "phase2_unlocked": False, "error": "Geçersiz veya bu cihaza ait olmayan lisans anahtarı."}
+    # 3. Son Geçerlilik Tarihi Denetimi
+    expires_at = data.get("expires_at", "LIFETIME")
+    if expires_at and expires_at != "LIFETIME":
+        try:
+            exp_date = datetime.strptime(expires_at, "%Y-%m-%d").date()
+            if date.today() > exp_date:
+                return {
+                    "valid": False,
+                    "phase2_unlocked": False,
+                    "error": f"Lisans süresi dolmuştur (Son geçerlilik: {expires_at})."
+                }
+        except Exception:
+            return {"valid": False, "phase2_unlocked": False, "error": "Lisans son geçerlilik tarihi formatı geçersiz."}
+
+    tier = data.get("tier", "STANDART (FAZ 1)")
+    p2 = bool(data.get("phase2_unlocked", False))
+    return {
+        "valid": True,
+        "phase2_unlocked": p2,
+        "tier": tier,
+        "client_name": data.get("client_name", "Lisanslı Müşteri"),
+        "license_data": data,
+        "error": None
+    }
+
 
 def get_license_file_path() -> Path:
     """Lisans dosyasının kaydedileceği yerel yol."""
     return STORAGE_DIR / "license.lic"
 
-def save_license(license_key: str, client_name: str = "Lisanslı Müşteri") -> bool:
-    """Lisans anahtarını yerel depolamaya şifreli/imzalı JSON olarak yazar."""
+
+def save_license(license_key_or_token: str, client_name: str = "Lisanslı Müşteri") -> bool:
+    """Geçerli imzalı lisansı doğrular ve yerel depolamaya kaydeder."""
     hw_id = get_formatted_hardware_id()
-    verification = verify_license_key(hw_id, license_key)
+    verification = verify_license_key(hw_id, license_key_or_token)
     if not verification["valid"]:
         return False
-    
-    data = {
-        "hardware_id": hw_id,
-        "license_key": license_key.strip().upper(),
-        "client_name": client_name,
-        "phase2_unlocked": verification["phase2_unlocked"],
-        "tier": verification["tier"]
-    }
-    
+
+    lic_data = verification["license_data"]
     lic_file = get_license_file_path()
     try:
         with open(lic_file, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2, ensure_ascii=False)
+            json.dump(lic_data, f, indent=2, ensure_ascii=False)
         return True
     except Exception:
         return False
 
+
 def check_current_license() -> Dict[str, Any]:
-    """Mevcut bilgisayardaki lisansın geçerliliğini denetler."""
+    """Mevcut bilgisayardaki kayıtlı lisans dosyasının geçerliliğini denetler."""
     hw_id = get_formatted_hardware_id()
     lic_file = get_license_file_path()
 
@@ -137,32 +206,21 @@ def check_current_license() -> Dict[str, Any]:
             "tier": "LİSANSSIZ",
             "error": "Lisans dosyası bulunamadı. Lütfen cihazı yetkilendiriniz."
         }
-    
+
     try:
         with open(lic_file, "r", encoding="utf-8") as f:
             data = json.load(f)
-        
-        file_hw_id = data.get("hardware_id")
-        file_key = data.get("license_key")
 
-        # Donanım kimliği eşleşiyor mu kontrolü (Başka PC'ye kopyalandıysa yakalar)
-        if file_hw_id != hw_id:
-            return {
-                "is_licensed": False,
-                "hardware_id": hw_id,
-                "phase2_unlocked": False,
-                "tier": "YETKİSİZ KOPYALAMA",
-                "error": "Lisans dosyası bu bilgisayara ait değil (Cihaz eşleşmedi)."
-            }
+        token = encode_license_token(data)
+        verification = verify_license_key(hw_id, token)
 
-        verification = verify_license_key(hw_id, file_key)
         if verification["valid"]:
             return {
                 "is_licensed": True,
                 "hardware_id": hw_id,
                 "phase2_unlocked": verification["phase2_unlocked"],
                 "tier": verification["tier"],
-                "client_name": data.get("client_name", "Yetkili Kullanıcı"),
+                "client_name": verification.get("client_name", "Yetkili Müşteri"),
                 "error": None
             }
         else:

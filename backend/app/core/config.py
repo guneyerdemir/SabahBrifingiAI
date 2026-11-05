@@ -28,8 +28,16 @@ class Settings(BaseSettings):
     SAMPLE_DIR: Path = SAMPLE_DIR
     MAX_UPLOAD_SIZE_MB: int = 50
     
-    # Security
+    # Security & Environment
+    ENVIRONMENT: str = "production"
     SECRET_KEY: str = "local-secret-key-change-in-production-sabah-brifingi"
+    CORS_ORIGINS: list[str] = [
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+        "http://localhost:8000",
+        "http://127.0.0.1:8000",
+        "app://local"
+    ]
     
     # Optional AI integration settings
     AI_ENABLED: bool = True

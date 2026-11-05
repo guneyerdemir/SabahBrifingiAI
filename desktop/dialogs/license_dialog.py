@@ -120,7 +120,7 @@ class LicenseDialog(QDialog):
         key_label.setStyleSheet("font-size: 12px; font-weight: 700; color: #f1f5f9;")
         
         self.key_input = QLineEdit()
-        self.key_input.setPlaceholderText("Örn: SBAI-XXXX-YYYY-ZZZZ-WWWW")
+        self.key_input.setPlaceholderText("Örn: SBAI-LIC-...")
         self.key_input.setStyleSheet("""
             QLineEdit {
                 background: #0d1117;

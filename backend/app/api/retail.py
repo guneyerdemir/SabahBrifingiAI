@@ -32,6 +32,12 @@ from backend.app.analytics.retail_kpi_engine import allocate_sales_item_fefo
 from backend.app.analytics.atomic_prep_service import execute_cutting_prep, CuttingPrepError
 from backend.app.core.config import settings
 from backend.app.core.types import UnitConverter
+from backend.app.core.auth import (
+    get_current_user,
+    get_current_tenant_id,
+    require_roles,
+    AuthenticatedUser
+)
 
 router = APIRouter(prefix="/retail", tags=["Retail Edition"])
 
@@ -97,16 +103,13 @@ class CuttingPrepRequest(BaseModel):
 
 @router.get("/briefing/latest")
 def get_latest_briefing(
-    tenant_id: Optional[str] = None,
     target_date: Optional[date] = None,
+    tenant_id: str = Depends(get_current_tenant_id),
+    current_user: AuthenticatedUser = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
     """Güncel Sabah Yönetici Brifingini ve AI anlatımını döner."""
-    tenant = None
-    if tenant_id:
-        tenant = db.query(RetailTenant).filter(RetailTenant.id == tenant_id).first()
-    if not tenant:
-        tenant = db.query(RetailTenant).first()
+    tenant = db.query(RetailTenant).filter(RetailTenant.id == tenant_id, RetailTenant.is_active == True).first()
     if not tenant:
         raise HTTPException(status_code=404, detail="Sistemde aktif işletme (tenant) bulunamadı.")
 
@@ -119,16 +122,13 @@ def get_latest_briefing(
 
 @router.get("/briefing/pdf")
 def download_briefing_pdf(
-    tenant_id: Optional[str] = None,
     target_date: Optional[date] = None,
+    tenant_id: str = Depends(get_current_tenant_id),
+    current_user: AuthenticatedUser = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
     """Sabah Brifingi A4 PDF dokümanını oluşturur ve indirir."""
-    tenant = None
-    if tenant_id:
-        tenant = db.query(RetailTenant).filter(RetailTenant.id == tenant_id).first()
-    if not tenant:
-        tenant = db.query(RetailTenant).first()
+    tenant = db.query(RetailTenant).filter(RetailTenant.id == tenant_id, RetailTenant.is_active == True).first()
     if not tenant:
         raise HTTPException(status_code=404, detail="Sistemde aktif işletme bulunamadı.")
 
@@ -146,12 +146,20 @@ def download_briefing_pdf(
 @router.post("/sync/events")
 def sync_branch_events(
     request: SyncBatchRequest,
+    tenant_id: str = Depends(get_current_tenant_id),
     db: Session = Depends(get_db)
 ):
     """
     Şube yerel SQLite outbox kuyruğundan gelen olayları işleyen idempotent uç nokta.
     Mükerrer gelen event_uuid'ler ikinci kez işletilmez.
     """
+    branch = db.query(Branch).filter(Branch.id == request.branch_id, Branch.tenant_id == tenant_id).first()
+    if not branch:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Belirtilen şube ({request.branch_id}) bu işletmeye (tenant) ait değil veya bulunamadı."
+        )
+
     processed_count = 0
     already_processed_count = 0
     quarantined_count = 0
@@ -298,11 +306,15 @@ def upload_sales_preview(
 @router.post("/upload/sales/confirm")
 def confirm_sales_upload(
     file: UploadFile = File(...),
-    tenant_id: str = Query(...),
     branch_id: str = Query(...),
+    tenant_id: str = Depends(get_current_tenant_id),
     db: Session = Depends(get_db)
 ):
     """Önizlemesi onaylanan Excel/CSV dosyasını FEFO ile veritabanına işler."""
+    branch = db.query(Branch).filter(Branch.id == branch_id, Branch.tenant_id == tenant_id).first()
+    if not branch:
+        raise HTTPException(status_code=404, detail="Belirtilen şube bulunamadı veya işletmenize ait değil.")
+
     suffix = Path(file.filename).suffix.lower()
     with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
         shutil.copyfileobj(file.file, tmp)
@@ -326,9 +338,22 @@ def confirm_sales_upload(
 @router.post("/sales/manual")
 def create_manual_sale(
     req: ManualSaleTransactionRequest,
+    tenant_id: str = Depends(get_current_tenant_id),
     db: Session = Depends(get_db)
 ):
     """PySide6 veya Web arayüzünden tekil manuel satış fişi kaydeder."""
+    if req.tenant_id != tenant_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Farklı bir işletme adına satış oluşturulamaz."
+        )
+
+    branch = db.query(Branch).filter(Branch.id == req.branch_id, Branch.tenant_id == tenant_id).first()
+    if not branch:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Şube bulunamadı veya işletmenize ait değil."
+        )
     # Mükerrer kontrolü
     existing = db.query(SalesTransaction).filter(
         SalesTransaction.transaction_uuid == req.transaction_uuid
@@ -414,12 +439,20 @@ def create_manual_sale(
 @router.post("/spoilage")
 def create_spoilage_record(
     req: SpoilageEntryRequest,
+    tenant_id: str = Depends(get_current_tenant_id),
     db: Session = Depends(get_db)
 ):
     """Tezgâh firesi veya SKT zayiatı kaydeder."""
+    if req.tenant_id != tenant_id:
+        raise HTTPException(status_code=403, detail="Farklı bir işletme adına fire kaydı oluşturulamaz.")
+
+    branch = db.query(Branch).filter(Branch.id == req.branch_id, Branch.tenant_id == tenant_id).first()
+    if not branch:
+        raise HTTPException(status_code=404, detail="Şube bulunamadı veya işletmenize ait değil.")
+
     loss = UnitConverter.round_currency(req.quantity * req.unit_cost)
     sp = SpoilageRecord(
-        tenant_id=req.tenant_id,
+        tenant_id=tenant_id,
         branch_id=req.branch_id,
         product_id=req.product_id,
         batch_id=req.batch_id,
@@ -439,13 +472,21 @@ def create_spoilage_record(
 @router.post("/prep")
 def create_cutting_prep(
     req: CuttingPrepRequest,
+    tenant_id: str = Depends(get_current_tenant_id),
     db: Session = Depends(get_db)
 ):
     """Atomik kesim ve porsiyonlama işlemini çalıştırır."""
+    if req.tenant_id != tenant_id:
+        raise HTTPException(status_code=403, detail="Farklı bir işletme adına hazırlık kaydı oluşturulamaz.")
+
+    branch = db.query(Branch).filter(Branch.id == req.branch_id, Branch.tenant_id == tenant_id).first()
+    if not branch:
+        raise HTTPException(status_code=404, detail="Şube bulunamadı veya işletmenize ait değil.")
+
     try:
         child_batch, prep_log = execute_cutting_prep(
             db=db,
-            tenant_id=req.tenant_id,
+            tenant_id=tenant_id,
             branch_id=req.branch_id,
             parent_batch_id=req.parent_batch_id,
             child_product_id=req.child_product_id,
@@ -469,14 +510,14 @@ def create_cutting_prep(
 
 @router.get("/branches")
 def list_retail_branches(
-    tenant_id: Optional[str] = None,
+    tenant_id: str = Depends(get_current_tenant_id),
     db: Session = Depends(get_db)
 ):
     """Şubeleri ve senkronizasyon durumlarını listeler."""
-    query = db.query(Branch).filter(Branch.is_active == True)
-    if tenant_id:
-        query = query.filter(Branch.tenant_id == tenant_id)
-    branches = query.order_by(Branch.code.asc()).all()
+    branches = db.query(Branch).filter(
+        Branch.tenant_id == tenant_id,
+        Branch.is_active == True
+    ).order_by(Branch.code.asc()).all()
     return [
         {
             "id": b.id,

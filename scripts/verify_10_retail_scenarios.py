@@ -195,11 +195,11 @@ def run_10_scenarios():
     # SENARYO 7: Recete / Kesim Firesinin Urun Maliyetine Kapitalizasyonu
     # -------------------------------------------------------------------------
     print("\n[SENARYO 7] Kesim Firesinin Maliyete Kapitalizasyonu (Cift Sayim Engelleme)...")
-    parent_batch = db.query(ProductBatch).filter(
+    candidate_batches = db.query(ProductBatch).filter(
         ProductBatch.branch_id == branch.id,
-        ProductBatch.current_quantity >= Decimal("10.000"),
         ProductBatch.is_active == True
-    ).first()
+    ).all()
+    parent_batch = next((b for b in candidate_batches if b.current_quantity >= Decimal("10.000")), None)
     
     if parent_batch:
         child_p = db.query(Product).filter(Product.id != parent_batch.product_id).first()

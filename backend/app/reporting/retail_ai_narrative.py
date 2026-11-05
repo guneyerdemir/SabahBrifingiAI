@@ -80,11 +80,13 @@ def generate_internal_retail_nlg(briefing: Dict[str, Any]) -> str:
     # Paragraf 4: Risk ve Aksiyon Çağrısı
     urgent_skt = [s for s in skt_alerts if s.get("severity") in ["CRITICAL", "EXPIRED"]]
     if urgent_skt or actions:
+        sample_names = [s.get("product_name") for s in urgent_skt[:3] if s.get("product_name")]
+        sample_str = f" ({', '.join(sample_names)})" if sample_names else ""
         p4 = (
-            f"Bugün yönetimin öncelikli gündeminde {len(urgent_skt)} adet SKT kritik ürün partisi ve "
+            f"Bugün yönetimin öncelikli gündeminde {len(urgent_skt)} adet SKT kritik ürün partisi{sample_str} ve "
             f"{len(actions)} adet operasyonel aksiyon maddesi bulunmaktadır. "
-            f"Özellikle 3 günden az raf ömrü kalan peynir ve et partileri için tezgâh tadım/eritme "
-            f"veya şubeler arası dengeleme transferi ivedilikle başlatılmalıdır."
+            f"Raf ömrü 3 günün altına inen riskli partiler için reyon önceliklendirmesi "
+            f"veya şubeler arası dengeleme transferi ivedilikle planlanmalıdır."
         )
         paragraphs.append(p4)
 

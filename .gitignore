@@ -52,11 +52,13 @@ dist/
 .env
 .env.*
 !.env.example
+.vendor_keys/
 *.pem
 *.key
 *.cert
 *.pfx
 *.p12
+
 
 # IDE & OS files
 .idea/

@@ -104,10 +104,8 @@ class MainWindow(QMainWindow):
             dlg = SettingsDialog(self)
             dlg.exec()
             self.sidebar._set_active(self.stack.currentIndex())
-        elif index == 6: # Manuel Kasa / Satış
-            dlg = RetailManualSalesDialog(self)
-            dlg.sales_saved.connect(lambda: self.briefing_view.refresh_data(self.current_date))
-            dlg.exec()
+        elif index == 9: # ERP / Excel İçe Aktar
+            self._open_upload_dialog()
             self.sidebar._set_active(self.stack.currentIndex())
         elif index == 7: # Fire & Zayiat
             dlg = RetailSpoilageDialog(self)
