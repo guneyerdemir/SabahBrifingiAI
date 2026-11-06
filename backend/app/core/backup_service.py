@@ -158,3 +158,4 @@ def rotate_old_backups(keep_days: int = 30) -> int:
             f.unlink()
             deleted_count += 1
     return deleted_count
+

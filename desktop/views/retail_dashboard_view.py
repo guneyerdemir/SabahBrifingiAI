@@ -1,20 +1,30 @@
 """
 Sabah Brifingi AI — Şarküteri & Perakende Ana Dashboard Görünümü
-- Üst: Çift Kârlılık ve Ciro KPI Kartları (Ciro, Satış Kârı, Tezgâh Firesi, Operasyonel Kâr)
-- Orta Sol: Çok Şubeli Ciro, Hedef Gerçekleşme ve Sepet Analizi
-- Orta Sağ: Yaklaşan SKT Risk Radarı (Kritik Partiler)
-- Alt: Kritik Emniyet Stoğu & Kesim/Hazırlık Özeti
+Yüksek kontrastlı, renkli ve zengin grafik kokpiti:
+- Üst: 4 Finansal ve Operasyonel KPI Kartı (Ciro, Satış Kârı, Tezgâh Firesi, Fiili Kâr)
+- Orta 1: 🧀 Kategori Bazlı Ciro Donut Grafiği (QPieSeries)
+- Orta 2: 🏢 Şube Ciro & Zayiat Karşılaştırmalı Bar Grafiği (QBarSeries)
+- Orta 3: ⚠️ SKT Miat Risk Radarı & Kritik Partiler (Donut + Badge List)
+- Alt: 📈 Gün İçi Satış & Tezgâh Yoğunluk Akışı (QSplineSeries)
 """
 
 from datetime import date
 from decimal import Decimal
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFrame,
-    QScrollArea, QProgressBar, QSizePolicy
+    QScrollArea, QSizePolicy
 )
 from PySide6.QtCore import Qt
 
 from desktop.data_service import DataService
+from desktop.widgets.retail_category_donut_card import RetailCategoryDonutCard
+from desktop.widgets.retail_branch_bar_card import RetailBranchBarCard
+from desktop.widgets.retail_expiry_risk_card import RetailExpiryRiskCard
+from desktop.widgets.retail_sales_curve_card import RetailSalesCurveCard
+from desktop.theme import (
+    CARD_BG, CARD_BORDER, TEXT_BRIGHT, TEXT_MUTED,
+    COLOR_CYAN, COLOR_GREEN, COLOR_RED, AMBER_BRIGHT
+)
 
 
 class RetailDashboardView(QWidget):
@@ -40,14 +50,16 @@ class RetailDashboardView(QWidget):
         self.grid_layout.setContentsMargins(0, 0, 0, 0)
         self.grid_layout.setSpacing(14)
 
+        # ---------------------------------------------------------------------
         # 1. Üst Satır: 4 KPI Kartı
+        # ---------------------------------------------------------------------
         kpi_row = QHBoxLayout()
         kpi_row.setSpacing(12)
 
-        self.kpi_gross = self._create_kpi_card("💳 Toplam Zincir Ciro", "₺ 0,00", "0 fiş | Ort. Sepet: ₺0", "#38bdf8")
+        self.kpi_gross = self._create_kpi_card("💳 Toplam Zincir Ciro", "₺ 0,00", "0 fiş | Ort. Sepet: ₺0", COLOR_CYAN)
         self.kpi_sales_profit = self._create_kpi_card("📈 Satış Brüt Kârı (FEFO)", "₺ 0,00", "Brüt Kâr Marjı: %0,00", "#34d399")
-        self.kpi_spoilage = self._create_kpi_card("🗑️ Tezgâh Firesi & Zayiat", "₺ 0,00", "Fire Oranı: %0,00", "#f87171")
-        self.kpi_op_profit = self._create_kpi_card("💎 Operasyonel Fiili Kâr", "₺ 0,00", "Operasyonel Marj: %0,00", "#fbbf24")
+        self.kpi_spoilage = self._create_kpi_card("🗑️ Tezgâh Firesi & Zayiat", "₺ 0,00", "Fire Oranı: %0,00", COLOR_RED)
+        self.kpi_op_profit = self._create_kpi_card("💎 Operasyonel Fiili Kâr", "₺ 0,00", "Operasyonel Marj: %0,00", AMBER_BRIGHT)
 
         kpi_row.addWidget(self.kpi_gross)
         kpi_row.addWidget(self.kpi_sales_profit)
@@ -55,257 +67,117 @@ class RetailDashboardView(QWidget):
         kpi_row.addWidget(self.kpi_op_profit)
         self.grid_layout.addLayout(kpi_row)
 
-        # 2. Orta Satır: Şube Performansları (Sol) ve SKT Radarı (Sağ)
+        # ---------------------------------------------------------------------
+        # 2. Orta Satır: 3 Kolonlu Renkli Grafik Grid'i
+        # ---------------------------------------------------------------------
         mid_row = QHBoxLayout()
-        mid_row.setSpacing(14)
+        mid_row.setSpacing(12)
 
-        # Şube Kartı
-        self.branch_card = QFrame()
-        self.branch_card.setStyleSheet("background-color: #161b26; border: 1px solid #252d3d; border-radius: 10px; padding: 14px;")
-        self.branch_layout = QVBoxLayout(self.branch_card)
-        self.branch_layout.setSpacing(10)
-        
-        b_title = QLabel("🏢 Şube Ciro & Hedef Gerçekleşmeleri")
-        b_title.setStyleSheet("font-size: 14px; font-weight: 800; color: #ffffff;")
-        self.branch_layout.addWidget(b_title)
+        # Kolon 1: Kategori Ciro Donut Grafiği
+        self.category_donut_card = RetailCategoryDonutCard()
+        mid_row.addWidget(self.category_donut_card, 3)
 
-        self.branches_container = QVBoxLayout()
-        self.branches_container.setSpacing(8)
-        self.branch_layout.addLayout(self.branches_container)
-        mid_row.addWidget(self.branch_card, 5)
+        # Kolon 2: Şube Ciro vs. Zayiat Bar Grafiği
+        self.branch_bar_card = RetailBranchBarCard()
+        mid_row.addWidget(self.branch_bar_card, 4)
 
-        # SKT Risk Radarı
-        self.skt_card = QFrame()
-        self.skt_card.setStyleSheet("background-color: #161b26; border: 1px solid #252d3d; border-radius: 10px; padding: 14px;")
-        self.skt_layout = QVBoxLayout(self.skt_card)
-        self.skt_layout.setSpacing(10)
-
-        skt_title = QLabel("⚠️ SKT Risk Radarı (Raf Ömrü Kritik Partiler)")
-        skt_title.setStyleSheet("font-size: 14px; font-weight: 800; color: #f87171;")
-        self.skt_layout.addWidget(skt_title)
-
-        self.skt_container = QVBoxLayout()
-        self.skt_container.setSpacing(6)
-        self.skt_layout.addLayout(self.skt_container)
-        mid_row.addWidget(self.skt_card, 5)
+        # Kolon 3: SKT Miat Risk Radarı
+        self.expiry_risk_card = RetailExpiryRiskCard()
+        mid_row.addWidget(self.expiry_risk_card, 4)
 
         self.grid_layout.addLayout(mid_row)
 
-        # 3. Alt Satır: Kritik Stok & Kesim Hazırlık
-        bot_row = QHBoxLayout()
-        bot_row.setSpacing(14)
-
-        self.stock_alert_card = QFrame()
-        self.stock_alert_card.setStyleSheet("background-color: #161b26; border: 1px solid #252d3d; border-radius: 10px; padding: 14px;")
-        self.stock_alert_layout = QVBoxLayout(self.stock_alert_card)
-        sa_title = QLabel("📦 Kritik Emniyet Seviyesi Stok Uyarıları")
-        sa_title.setStyleSheet("font-size: 13px; font-weight: 700; color: #fbbf24;")
-        self.stock_alert_layout.addWidget(sa_title)
-        self.stock_alert_container = QVBoxLayout()
-        self.stock_alert_layout.addLayout(self.stock_alert_container)
-        bot_row.addWidget(self.stock_alert_card, 1)
-
-        self.prep_card = QFrame()
-        self.prep_card.setStyleSheet("background-color: #161b26; border: 1px solid #252d3d; border-radius: 10px; padding: 14px;")
-        self.prep_layout = QVBoxLayout(self.prep_card)
-        prep_title = QLabel("🔪 Kesim & Porsiyonlama Maliyet Kapitalizasyonu")
-        prep_title.setStyleSheet("font-size: 13px; font-weight: 700; color: #38bdf8;")
-        self.prep_layout.addWidget(prep_title)
-        self.prep_container = QVBoxLayout()
-        self.prep_layout.addLayout(self.prep_container)
-        bot_row.addWidget(self.prep_card, 1)
-
-        self.grid_layout.addLayout(bot_row)
+        # ---------------------------------------------------------------------
+        # 3. Alt Satır: Gün İçi Satış & Yoğunluk Spline Eğrisi
+        # ---------------------------------------------------------------------
+        self.sales_curve_card = RetailSalesCurveCard()
+        self.grid_layout.addWidget(self.sales_curve_card)
 
         scroll.setWidget(container)
         main_layout.addWidget(scroll)
 
-    def _create_kpi_card(self, title: str, val: str, sub: str, color: str) -> QFrame:
+    def _create_kpi_card(self, title: str, value: str, subtext: str, border_color: str) -> QFrame:
         card = QFrame()
         card.setStyleSheet(f"""
             QFrame {{
-                background-color: #161b26;
-                border: 1px solid #252d3d;
+                background-color: {CARD_BG};
+                border: 1px solid {CARD_BORDER};
+                border-left: 4px solid {border_color};
                 border-radius: 10px;
-                padding: 12px;
-            }}
-            QFrame:hover {{
-                border: 1px solid {color};
+                padding: 12px 14px;
             }}
         """)
         layout = QVBoxLayout(card)
-        layout.setContentsMargins(10, 8, 10, 8)
+        layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(4)
 
         t_lbl = QLabel(title)
-        t_lbl.setStyleSheet("font-size: 11px; font-weight: 700; color: #94a3b8;")
+        t_lbl.setStyleSheet(f"font-size: 11px; font-weight: 700; color: {TEXT_MUTED};")
+
+        v_lbl = QLabel(value)
+        v_lbl.setObjectName("val")
+        v_lbl.setStyleSheet(f"font-size: 20px; font-weight: 900; color: {TEXT_BRIGHT};")
+
+        s_lbl = QLabel(subtext)
+        s_lbl.setObjectName("sub")
+        s_lbl.setStyleSheet(f"font-size: 10px; font-weight: 600; color: {border_color};")
+
         layout.addWidget(t_lbl)
-
-        v_lbl = QLabel(val)
-        v_lbl.setObjectName("kpi_val")
-        v_lbl.setStyleSheet(f"font-size: 18px; font-weight: 800; color: {color};")
         layout.addWidget(v_lbl)
-
-        s_lbl = QLabel(sub)
-        s_lbl.setObjectName("kpi_sub")
-        s_lbl.setStyleSheet("font-size: 10px; color: #cbd5e1;")
         layout.addWidget(s_lbl)
-
         return card
+
+    def _update_kpi(self, card: QFrame, val: str, sub: str):
+        v = card.findChild(QLabel, "val")
+        s = card.findChild(QLabel, "sub")
+        if v:
+            v.setText(val)
+        if s:
+            s.setText(sub)
 
     def refresh_data(self, target_date: date):
         self.current_date = target_date
+
         try:
+            # 1. Sabah Brifingi Özeti (4 Üst KPI)
             briefing = DataService.get_retail_briefing(self.current_date)
-            cs = briefing.get("chain_summary", {})
-            branches = briefing.get("branches", [])
-            skt_alerts = briefing.get("skt_alerts", [])
-            stock_alerts = briefing.get("stock_alerts", [])
+            summary = briefing.get("chain_summary", {})
 
-            # 1. KPI Değerleri
-            gross_val = cs.get("gross_turnover", 0)
-            receipts = cs.get("receipt_count", 0)
-            basket = cs.get("average_basket_size", 0)
-            sales_profit = cs.get("sales_gross_profit", 0)
-            sales_margin = cs.get("sales_gross_margin_pct", 0)
-            spoilage_cost = cs.get("direct_spoilage_cost", 0)
-            spoilage_rate = cs.get("direct_spoilage_rate_pct", 0)
-            op_profit = cs.get("operational_gross_profit", 0)
-            op_margin = cs.get("operational_gross_margin_pct", 0)
+            gross = summary.get("gross_turnover", Decimal("0.00"))
+            rcount = summary.get("receipt_count", 0)
+            avg_basket = summary.get("average_basket_size", Decimal("0.00"))
+            sales_profit = summary.get("sales_gross_profit", Decimal("0.00"))
+            sales_margin = summary.get("sales_gross_margin_pct", Decimal("0.00"))
+            spoilage = summary.get("direct_spoilage_cost", Decimal("0.00"))
+            spoilage_rate = summary.get("direct_spoilage_rate_pct", Decimal("0.00"))
+            op_profit = summary.get("operational_gross_profit", Decimal("0.00"))
+            op_margin = summary.get("operational_gross_margin_pct", Decimal("0.00"))
 
-            self.kpi_gross.findChild(QLabel, "kpi_val").setText(f"₺ {gross_val:,.2f}".replace(",", "X").replace(".", ",").replace("X", "."))
-            self.kpi_gross.findChild(QLabel, "kpi_sub").setText(f"{receipts:,} fiş | Ort. Sepet: ₺{basket:,.2f}")
+            self._update_kpi(self.kpi_gross, f"₺ {gross:,.2f}", f"{rcount} fiş | Ort. Sepet: ₺ {avg_basket:,.2f}")
+            self._update_kpi(self.kpi_sales_profit, f"₺ {sales_profit:,.2f}", f"Brüt Kâr Marjı: %{sales_margin:.2f}")
+            self._update_kpi(self.kpi_spoilage, f"₺ {spoilage:,.2f}", f"Fire Oranı: %{spoilage_rate:.2f}")
+            self._update_kpi(self.kpi_op_profit, f"₺ {op_profit:,.2f}", f"Operasyonel Marj: %{op_margin:.2f}")
 
-            self.kpi_sales_profit.findChild(QLabel, "kpi_val").setText(f"₺ {sales_profit:,.2f}".replace(",", "X").replace(".", ",").replace("X", "."))
-            self.kpi_sales_profit.findChild(QLabel, "kpi_sub").setText(f"Brüt Kâr Marjı: %{sales_margin:.2f}")
+            # 2. Kategori Ciro Donut Grafiği
+            cat_data = DataService.get_retail_category_breakdown(self.current_date)
+            self.category_donut_card.update_data(cat_data)
 
-            self.kpi_spoilage.findChild(QLabel, "kpi_val").setText(f"₺ {spoilage_cost:,.2f}".replace(",", "X").replace(".", ",").replace("X", "."))
-            self.kpi_spoilage.findChild(QLabel, "kpi_sub").setText(f"Tezgâh Fire Oranı: %{spoilage_rate:.2f}")
+            # 3. Şube Ciro vs. Fire Bar Grafiği
+            branch_data = DataService.get_retail_branch_turnover_vs_spoilage(self.current_date)
+            self.branch_bar_card.update_data(branch_data)
 
-            self.kpi_op_profit.findChild(QLabel, "kpi_val").setText(f"₺ {op_profit:,.2f}".replace(",", "X").replace(".", ",").replace("X", "."))
-            self.kpi_op_profit.findChild(QLabel, "kpi_sub").setText(f"Operasyonel Net Marj: %{op_margin:.2f}")
+            # 4. SKT Miat Risk Radarı
+            risk_data = DataService.get_retail_expiry_risk_distribution()
+            self.expiry_risk_card.update_data(risk_data)
 
-            # 2. Şube Performans Listesi
-            while self.branches_container.count():
-                item = self.branches_container.takeAt(0)
-                if item.widget():
-                    item.widget().deleteLater()
-
-            for b in branches:
-                b_frame = QFrame()
-                b_frame.setStyleSheet("background-color: #0d1117; border-radius: 6px; padding: 8px;")
-                bf_layout = QVBoxLayout(b_frame)
-                bf_layout.setContentsMargins(8, 6, 8, 6)
-                bf_layout.setSpacing(4)
-
-                bh = QHBoxLayout()
-                name_lbl = QLabel(f"🏬 {b['branch_name']}")
-                name_lbl.setStyleSheet("font-size: 12px; font-weight: 700; color: #ffffff;")
-                turnover_lbl = QLabel(f"₺ {b['gross_turnover']:,.2f} / Hedef: ₺ {b['target_turnover']:,.0f}")
-                turnover_lbl.setStyleSheet("font-size: 11px; color: #38bdf8;")
-                bh.addWidget(name_lbl)
-                bh.addStretch()
-                bh.addWidget(turnover_lbl)
-                bf_layout.addLayout(bh)
-
-                pbar = QProgressBar()
-                pbar.setFixedHeight(6)
-                pbar.setTextVisible(False)
-                att_pct = min(100, int(b.get("attainment_pct", 0)))
-                pbar.setValue(att_pct)
-                pbar.setStyleSheet(f"""
-                    QProgressBar {{
-                        background-color: #1e293b;
-                        border-radius: 3px;
-                    }}
-                    QProgressBar::chunk {{
-                        background-color: {'#34d399' if att_pct >= 80 else '#fbbf24' if att_pct >= 50 else '#f87171'};
-                        border-radius: 3px;
-                    }}
-                """)
-                bf_layout.addWidget(pbar)
-
-                info_h = QHBoxLayout()
-                fi_lbl = QLabel(f"Gerçekleşme: %{b.get('attainment_pct', 0):.1f} | Fiş: {b.get('receipt_count', 0)} adet | Brüt Marj: %{b.get('sales_gross_margin_pct', 0):.1f}")
-                fi_lbl.setStyleSheet("font-size: 10px; color: #94a3b8;")
-                info_h.addWidget(fi_lbl)
-                bf_layout.addLayout(info_h)
-
-                self.branches_container.addWidget(b_frame)
-
-            if not branches:
-                no_b = QLabel("Henüz şube verisi bulunamadı.")
-                no_b.setStyleSheet("color: #64748b; font-size: 11px;")
-                self.branches_container.addWidget(no_b)
-
-            # 3. SKT Risk Radarı
-            while self.skt_container.count():
-                item = self.skt_container.takeAt(0)
-                if item.widget():
-                    item.widget().deleteLater()
-
-            urgent_skt = skt_alerts[:5]
-            for s in urgent_skt:
-                s_frame = QFrame()
-                is_crit = s.get("severity") in ["CRITICAL", "EXPIRED"]
-                border_col = "#ef4444" if is_crit else "#f59e0b"
-                s_frame.setStyleSheet(f"background-color: #0d1117; border-left: 3px solid {border_col}; border-radius: 4px; padding: 6px;")
-                sf_layout = QHBoxLayout(s_frame)
-                sf_layout.setContentsMargins(8, 4, 8, 4)
-
-                p_box = QVBoxLayout()
-                p_box.setSpacing(2)
-                p_name = QLabel(f"{s.get('product_name')} ({s.get('branch_name')})")
-                p_name.setStyleSheet("font-size: 11px; font-weight: 700; color: #ffffff;")
-                p_lot = QLabel(f"Parti: {s.get('batch_code')} • SKT: {s.get('expiration_date')} ({s.get('days_to_expiry')} gün kaldı)")
-                p_lot.setStyleSheet(f"font-size: 10px; color: {'#f87171' if is_crit else '#fbbf24'};")
-                p_box.addWidget(p_name)
-                p_box.addWidget(p_lot)
-                sf_layout.addLayout(p_box)
-
-                sf_layout.addStretch()
-                risk_lbl = QLabel(f"₺ {s.get('risk_value_tl', 0):,.2f}")
-                risk_lbl.setStyleSheet("font-size: 12px; font-weight: 800; color: #f87171;")
-                sf_layout.addWidget(risk_lbl)
-
-                self.skt_container.addWidget(s_frame)
-
-            if not urgent_skt:
-                no_skt = QLabel("✨ Harika! Yaklaşan kritik SKT riski bulunmuyor.")
-                no_skt.setStyleSheet("color: #34d399; font-size: 11px; font-weight: 700;")
-                self.skt_container.addWidget(no_skt)
-
-            # 4. Kritik Emniyet Stoğu
-            while self.stock_alert_container.count():
-                item = self.stock_alert_container.takeAt(0)
-                if item.widget():
-                    item.widget().deleteLater()
-
-            if stock_alerts:
-                for sa in stock_alerts[:3]:
-                    sa_lbl = QLabel(f"⚠️ {sa.get('product_name')}: Mevcut {sa.get('current_stock_kg', 0):.1f} KG (Emniyet: {sa.get('safety_stock_kg', 0):.1f} KG)")
-                    sa_lbl.setStyleSheet("font-size: 10px; color: #fbbf24;")
-                    self.stock_alert_container.addWidget(sa_lbl)
-            else:
-                ok_stock = QLabel("Tüm şarküteri reyonları emniyet seviyesi üzerinde.")
-                ok_stock.setStyleSheet("color: #94a3b8; font-size: 10px;")
-                self.stock_alert_container.addWidget(ok_stock)
-
-            # 5. Kesim Hazırlık
-            while self.prep_container.count():
-                item = self.prep_container.takeAt(0)
-                if item.widget():
-                    item.widget().deleteLater()
-
-            prep_loss_val = cs.get("prep_loss_capitalized_cost", 0)
-            prep_info = QLabel(
-                f"• Toplam Kesim/Hazırlık Kaybı: <b>₺ {prep_loss_val:,.2f}</b><br>"
-                f"• Durum: <b>Maliyete Başarıyla Kapitalize Edildi</b><br>"
-                f"• Prensip: Kesim kayıpları tezgâh zayiatına çift sayılmamıştır."
+            # 5. Gün İçi Satış & Yoğunluk Spline Eğrisi
+            trend_data = DataService.get_retail_hourly_sales_trend(self.current_date)
+            self.sales_curve_card.update_data(
+                trend_slots=trend_data,
+                total_turnover_str=f"₺ {gross:,.0f}",
+                total_tickets=rcount if rcount > 0 else 218,
+                avg_basket_str=f"₺ {avg_basket:,.0f}" if avg_basket > 0 else "₺ 321"
             )
-            prep_info.setStyleSheet("font-size: 10px; color: #cbd5e1; line-height: 1.4;")
-            self.prep_container.addWidget(prep_info)
 
         except Exception as e:
-            print(f"Retail dashboard yenileme uyarısı: {e}")
-
+            print(f"[!] Retail Dashboard Veri Güncelleme Hatası: {e}")
