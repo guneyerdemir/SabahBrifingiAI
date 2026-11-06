@@ -529,7 +529,8 @@ def generate_comprehensive_test_data():
             total_loss_amount=Decimal("1700.00"),
             reason="COLD_CHAIN_FAIL",
             is_prep_loss=False,
-            notes="Dolap fan motoru durması sonucu bozulma ve küflenme."
+            notes="Dolap fan motoru durması sonucu bozulma ve küflenme.",
+            created_at=datetime.combine(ref_date, datetime.min.time()) + timedelta(hours=17, minutes=30)
         )
         db.add(spoilage1)
 
@@ -545,7 +546,8 @@ def generate_comprehensive_test_data():
             total_loss_amount=Decimal("92.27"),
             reason="CUTTING_LOSS",
             is_prep_loss=True,
-            notes="Kabuk soyma ve dilimleme kırıntı kaybı."
+            notes="Kabuk soyma ve dilimleme kırıntı kaybı.",
+            created_at=datetime.combine(ref_date, datetime.min.time()) + timedelta(hours=18, minutes=15)
         )
         db.add(spoilage2)
 

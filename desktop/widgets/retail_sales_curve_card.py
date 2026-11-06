@@ -154,3 +154,4 @@ class RetailSalesCurveCard(QFrame):
 
         self.axis_y.setRange(0, max_val * 1.15)
         self.axis_x.setRange(0, len(trend_slots) - 1)
+

@@ -167,3 +167,4 @@ class RetailExpiryRiskCard(QFrame):
             w = QWidget()
             w.setLayout(row)
             self.items_container.addWidget(w)
+

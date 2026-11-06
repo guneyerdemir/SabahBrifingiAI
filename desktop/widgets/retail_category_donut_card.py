@@ -134,3 +134,4 @@ class RetailCategoryDonutCard(QFrame):
             container = QWidget()
             container.setLayout(row)
             self.legend_layout.addWidget(container)
+

@@ -43,7 +43,7 @@ class DataService:
             db = SessionLocal()
             try:
                 from backend.app.models.retail import RetailTenant
-                tenant = db.query(RetailTenant).first()
+                tenant = db.query(RetailTenant).filter_by(id="T-RET").first() or db.query(RetailTenant).first()
                 t_name = tenant.name if tenant else "Gurme Şarküteri A.Ş."
                 return {
                     "module": "RETAIL",
@@ -408,7 +408,7 @@ class DataService:
         db = SessionLocal()
         try:
             from backend.app.models.retail import RetailTenant
-            t = db.query(RetailTenant).first()
+            t = db.query(RetailTenant).filter_by(id="T-RET").first() or db.query(RetailTenant).first()
             return t.id if t else None
         finally:
             db.close()
@@ -431,7 +431,7 @@ class DataService:
         try:
             from backend.app.models.retail import RetailTenant
             from backend.app.reporting.retail_briefing_generator import generate_retail_morning_briefing
-            tenant = db.query(RetailTenant).first()
+            tenant = db.query(RetailTenant).filter_by(id="T-RET").first() or db.query(RetailTenant).first()
             if not tenant:
                 raise ValueError("Perakende kiracısı bulunamadı. Lütfen tohumlama scriptini çalıştırın.")
             if target_date is None:
@@ -447,7 +447,7 @@ class DataService:
             from backend.app.models.retail import RetailTenant
             from backend.app.reporting.retail_briefing_generator import generate_retail_morning_briefing
             from backend.app.reporting.retail_pdf_exporter import export_retail_briefing_to_pdf
-            tenant = db.query(RetailTenant).first()
+            tenant = db.query(RetailTenant).filter_by(id="T-RET").first() or db.query(RetailTenant).first()
             if not tenant:
                 raise ValueError("Perakende kiracısı bulunamadı.")
             if target_date is None:
@@ -483,7 +483,7 @@ class DataService:
         try:
             from backend.app.models.retail import RetailTenant
             from backend.app.adapters.retail_excel_adapter import RetailExcelAdapter
-            tenant = db.query(RetailTenant).first()
+            tenant = db.query(RetailTenant).filter_by(id="T-RET").first() or db.query(RetailTenant).first()
             if not tenant:
                 raise ValueError("Perakende kiracısı bulunamadı.")
             parsed = RetailExcelAdapter.parse_and_validate(file_path)
@@ -500,7 +500,7 @@ class DataService:
             from backend.app.models.retail import (
                 SalesItem, Product, ProductCategory, SalesTransaction, RetailTenant
             )
-            tenant = db.query(RetailTenant).first()
+            tenant = db.query(RetailTenant).filter_by(id="T-RET").first() or db.query(RetailTenant).first()
             if not tenant:
                 return []
 
@@ -563,7 +563,7 @@ class DataService:
         db = SessionLocal()
         try:
             from backend.app.models.retail import Branch, SalesTransaction, SpoilageRecord, RetailTenant
-            tenant = db.query(RetailTenant).first()
+            tenant = db.query(RetailTenant).filter_by(id="T-RET").first() or db.query(RetailTenant).first()
             if not tenant:
                 return []
 
@@ -611,7 +611,7 @@ class DataService:
         db = SessionLocal()
         try:
             from backend.app.models.retail import ProductBatch, Product, RetailTenant
-            tenant = db.query(RetailTenant).first()
+            tenant = db.query(RetailTenant).filter_by(id="T-RET").first() or db.query(RetailTenant).first()
             today = date.today()
 
             batches = db.query(ProductBatch).join(Product, Product.id == ProductBatch.product_id).filter(
@@ -684,4 +684,163 @@ class DataService:
             {"time": t, "cumulative_turnover": amt, "tickets": tck}
             for t, amt, tck in slots
         ]
+
+    @staticmethod
+    def get_retail_branch_turnover_pie(target_date: Optional[date] = None) -> List[Dict[str, Any]]:
+        """Şube cirolarını pasta/donut grafiği için yüzdelik ve renklerle döner."""
+        raw = DataService.get_retail_branch_turnover_vs_spoilage(target_date)
+        total_turnover = sum((b["turnover"] for b in raw), 0.0)
+
+        colors = ["#38bdf8", "#10b981", "#a855f7", "#fbbf24", "#f43f5e"]
+        pie_data = []
+        for idx, b in enumerate(raw):
+            t = b["turnover"]
+            pct = round((t / total_turnover) * 100.0, 1) if total_turnover > 0 else 0.0
+            pie_data.append({
+                "name": b["branch_name"],
+                "turnover": t,
+                "pct": pct,
+                "color": colors[idx % len(colors)]
+            })
+        return pie_data
+
+    @staticmethod
+    def get_retail_products_with_stock() -> List[Dict[str, Any]]:
+        """Açılır seçme listesi (QComboBox) için tüm ürünleri ve kritik stok durumlarını döner."""
+        db = SessionLocal()
+        try:
+            from backend.app.models.retail import Product, ProductBatch, RetailTenant
+            tenant = db.query(RetailTenant).filter_by(id="T-RET").first() or db.query(RetailTenant).first()
+            if not tenant:
+                return []
+
+            products = db.query(Product).filter(
+                Product.tenant_id == tenant.id,
+                Product.is_active == True
+            ).order_by(Product.name.asc()).all()
+
+            result = []
+            for p in products:
+                batches = db.query(ProductBatch).filter(
+                    ProductBatch.product_id == p.id,
+                    ProductBatch.is_active == True
+                ).all()
+                total_qty = sum((float(b.current_quantity) for b in batches), 0.0)
+                min_qty = float(p.min_stock_level)
+                is_crit = total_qty < min_qty
+
+                result.append({
+                    "id": p.id,
+                    "name": p.name,
+                    "sku": p.sku_code,
+                    "unit": p.unit,
+                    "current_stock": total_qty,
+                    "min_stock": min_qty,
+                    "is_critical": is_crit,
+                    "display_name": f"{'⚠️ [KRİTİK] ' if is_crit else ''}{p.name} ({total_qty:.1f} {p.unit})"
+                })
+
+            # Kritik olanlar en başta çıksın
+            result.sort(key=lambda x: (not x["is_critical"], x["name"]))
+            return result
+        finally:
+            db.close()
+
+    @staticmethod
+    def get_retail_product_stock_chart_data(product_id: str) -> Dict[str, Any]:
+        """Seçilen tek bir ürünün şube ve parti bazlı stok dağılımını döner."""
+        db = SessionLocal()
+        try:
+            from backend.app.models.retail import Product, ProductBatch, Branch
+            prod = db.query(Product).filter_by(id=product_id).first()
+            if not prod:
+                return {
+                    "product_name": "Seçim Yapılmadı",
+                    "total_stock": 0.0,
+                    "min_stock": 0.0,
+                    "unit": "KG",
+                    "branches": []
+                }
+
+            batches = db.query(ProductBatch).filter(
+                ProductBatch.product_id == product_id,
+                ProductBatch.is_active == True
+            ).all()
+
+            total_stock = sum((float(b.current_quantity) for b in batches), 0.0)
+            min_stock = float(prod.min_stock_level)
+
+            # Şube kırılımı
+            branch_map = {}
+            for b in batches:
+                br = db.query(Branch).filter_by(id=b.branch_id).first()
+                br_name = br.name.replace(" Şubesi", "").replace(" (Merkez)", "") if br else "Genel"
+                branch_map[br_name] = branch_map.get(br_name, 0.0) + float(b.current_quantity)
+
+            branches_list = [{"branch_name": k, "quantity": v} for k, v in branch_map.items()]
+
+            return {
+                "product_name": prod.name,
+                "total_stock": total_stock,
+                "min_stock": min_stock,
+                "unit": prod.unit,
+                "is_critical": total_stock < min_stock,
+                "branches": branches_list
+            }
+        finally:
+            db.close()
+
+    @staticmethod
+    def get_retail_spoilage_dashboard_data(target_date: Optional[date] = None) -> Dict[str, Any]:
+        """Fire rakamları ve şube bazlı fire yüzdelerini döner."""
+        raw = DataService.get_retail_branch_turnover_vs_spoilage(target_date)
+        total_spoilage = sum((b["spoilage"] for b in raw), 0.0)
+        total_turnover = sum((b["turnover"] for b in raw), 0.0)
+        overall_rate = round((total_spoilage / total_turnover) * 100.0, 2) if total_turnover > 0 else 0.0
+
+        branches = []
+        for b in raw:
+            turnover = b["turnover"]
+            spoilage = b["spoilage"]
+            rate = round((spoilage / turnover) * 100.0, 2) if turnover > 0 else 0.0
+            branches.append({
+                "branch_name": b["branch_name"],
+                "spoilage_tl": spoilage,
+                "turnover_tl": turnover,
+                "spoilage_rate_pct": rate
+            })
+
+        return {
+            "total_spoilage_tl": total_spoilage,
+            "overall_spoilage_rate": overall_rate,
+            "branches": branches
+        }
+
+    @staticmethod
+    def get_retail_branch_target_vs_actual(target_date: Optional[date] = None) -> List[Dict[str, Any]]:
+        """Şube bazlı bütçe hedefi ve gerçekleşen ciro karşılaştırmasını döner."""
+        raw = DataService.get_retail_branch_turnover_vs_spoilage(target_date)
+        # Şube büyüklüklerine göre bütçelenmiş günlük ciro hedefleri
+        target_map = {
+            "Kadıköy": 30000.0,
+            "Beşiktaş": 22000.0,
+            "Bakırköy": 19000.0
+        }
+
+        result = []
+        for b in raw:
+            b_name = b["branch_name"]
+            actual = b["turnover"]
+            # Eğer şube özel hedefi yoksa gerçekleşenin %105'i baz alınır
+            target = target_map.get(b_name, round(actual * 1.05, 0))
+            ratio = round((actual / target) * 100.0, 1) if target > 0 else 0.0
+
+            result.append({
+                "branch_name": b_name,
+                "target_tl": target,
+                "actual_tl": actual,
+                "achievement_pct": ratio
+            })
+        return result
+
 

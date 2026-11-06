@@ -116,3 +116,4 @@ class RetailBranchBarCard(QFrame):
         series.attachAxis(self.axis_y)
 
         self.axis_y.setRange(0, max_val * 1.15)
+
