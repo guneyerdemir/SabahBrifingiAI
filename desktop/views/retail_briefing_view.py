@@ -284,3 +284,4 @@ class RetailBriefingView(QWidget):
             os.startfile(pdf_path)
         except Exception as e:
             QMessageBox.critical(self, "PDF Hatası", f"PDF üretilirken hata oluştu: {str(e)}")
+

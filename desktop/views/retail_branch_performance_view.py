@@ -256,3 +256,4 @@ class RetailBranchPerformanceView(QWidget):
         except Exception as e:
             import logging
             logging.error(f"RetailBranchPerformanceView error: {e}", exc_info=True)
+

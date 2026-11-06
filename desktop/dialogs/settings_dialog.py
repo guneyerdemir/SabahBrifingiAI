@@ -30,7 +30,6 @@ class SettingsDialog(QDialog):
                 color: #ffffff;
             }
         """)
-        self.watcher_service = NetworkWatcherService()
         self._init_ui()
 
     def _init_ui(self):

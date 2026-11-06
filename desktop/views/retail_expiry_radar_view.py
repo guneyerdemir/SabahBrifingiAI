@@ -312,3 +312,4 @@ class RetailExpiryRadarView(QWidget):
         total_risk = sum(r["risk_tl"] for r in urgent)
         msg = f"Toplam {len(urgent)} acil parti tespit edildi.\nTahmini Risk Tutarı: ₺{total_risk:,.2f}\n\nBu partiler şube reyonlarında 'Günün İndirimi' sepetine yönlendirilmelidir."
         QMessageBox.information(self, "Kampanya & FEFO Önerisi", msg)
+
