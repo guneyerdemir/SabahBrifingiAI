@@ -38,6 +38,8 @@ data/test_data/raw/*.xlsx
 # Logs & backups
 *.log
 logs/
+data/backups/*
+!data/backups/.gitkeep
 *.bak
 *.backup
 *.orig

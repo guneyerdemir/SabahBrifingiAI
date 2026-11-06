@@ -256,7 +256,7 @@ def generate_comprehensive_test_data():
         db.query(SpoilageRecord).delete()
         db.query(CuttingAndPrepLog).delete()
         db.query(InventoryMovement).delete()
-        db.query(ProductBatch).filter(ProductBatch.tenant_id == ret_tenant.id).delete()
+        db.query(ProductBatch).filter(ProductBatch.tenant_id.in_([ret_tenant.id, other_tenant.id])).delete()
         db.commit()
 
         kdk_id = branches["KADIKOY"].id

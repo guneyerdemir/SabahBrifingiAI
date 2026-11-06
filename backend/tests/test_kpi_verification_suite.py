@@ -17,10 +17,13 @@ from backend.app.analytics.retail_kpi_engine import (
     calculate_sales_gross_profit, calculate_operational_gross_profit, allocate_sales_item_fefo
 )
 from backend.app.reporting.retail_briefing_generator import generate_retail_morning_briefing
+from scripts.generate_comprehensive_test_package import generate_comprehensive_test_data
 
 
 @pytest.fixture(scope="module")
 def db_session():
+    # Test paketini deterministik olarak kur
+    generate_comprehensive_test_data()
     db = SessionLocal()
     yield db
     db.close()

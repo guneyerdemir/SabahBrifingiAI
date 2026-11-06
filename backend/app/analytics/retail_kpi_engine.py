@@ -166,6 +166,15 @@ def calculate_branch_daily_kpis(
 
     sales_gross_profit, sales_margin_pct = calculate_sales_gross_profit(total_net_ex_vat, total_cogs)
 
+    # 1.b. Offline/Bekleyen Kesinleşmemiş Satışlar (PENDING)
+    pending_sales = db.query(SalesTransaction).filter(
+        SalesTransaction.branch_id == branch_id,
+        func.date(SalesTransaction.transaction_time) == target_date,
+        SalesTransaction.status == "PENDING"
+    ).all()
+    pending_gross = sum((s.gross_amount for s in pending_sales), Decimal("0.00"))
+    pending_count = len(pending_sales)
+
     # 2. Doğrudan Fire (Zayiat - Tezgâh firesi, bozulma, SKT aşımı)
     spoilages = db.query(SpoilageRecord).filter(
         SpoilageRecord.branch_id == branch_id,
@@ -193,6 +202,8 @@ def calculate_branch_daily_kpis(
         "branch_id": branch_id,
         "target_date": target_date.isoformat(),
         "receipt_count": receipt_count,
+        "pending_receipt_count": pending_count,
+        "pending_gross_turnover": pending_gross,
         "gross_turnover": total_gross,
         "net_sales_ex_vat": total_net_ex_vat,
         "vat_amount": total_vat,

@@ -24,7 +24,9 @@ class Settings(BaseSettings):
     DATABASE_URL: str = f"sqlite:///{STORAGE_DIR / 'sabah_brifingi.db'}"
     
     # Storage settings
+    DATA_DIR: Path = DATA_DIR
     STORAGE_DIR: Path = STORAGE_DIR
+    BACKUP_DIR: Path = DATA_DIR / "backups"
     SAMPLE_DIR: Path = SAMPLE_DIR
     MAX_UPLOAD_SIZE_MB: int = 50
     

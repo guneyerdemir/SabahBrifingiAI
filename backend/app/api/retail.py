@@ -178,6 +178,10 @@ def sync_branch_events(
             if ev.event_type == "SALES_CREATED":
                 # Satış işlemi
                 p = ev.payload
+                is_offline = p.get("is_offline", False) or (p.get("status") == "PENDING")
+                tx_status = "PENDING" if is_offline else p.get("status", "SETTLED")
+                tx_notes = "Offline Kayıt - Merkeze Aktarıldı (Doğrulama Bekliyor)" if is_offline else p.get("notes")
+
                 tx = SalesTransaction(
                     tenant_id=p["tenant_id"],
                     branch_id=p["branch_id"],
@@ -191,8 +195,9 @@ def sync_branch_events(
                     net_amount_ex_vat=Decimal(str(p["net_amount_ex_vat"])),
                     vat_amount=Decimal(str(p["vat_amount"])),
                     total_cost_amount=Decimal("0.00"),
-                    status="SETTLED",
-                    data_source="MANUAL_ENTRY"
+                    status=tx_status,
+                    data_source="OFFLINE_QUEUE" if is_offline else "MANUAL_ENTRY",
+                    notes=tx_notes
                 )
                 db.add(tx)
                 db.flush()
@@ -280,6 +285,44 @@ def sync_branch_events(
         "quarantined_count": quarantined_count,
         "results": results
     }
+
+
+@router.post("/transactions/{transaction_uuid}/reconcile")
+def reconcile_sales_transaction(
+    transaction_uuid: str,
+    tenant_id: str = Depends(get_current_tenant_id),
+    current_user: AuthenticatedUser = Depends(require_roles(["ADMIN", "MANAGER"])),
+    db: Session = Depends(get_db)
+):
+    """
+    Offline/tahmini olarak gelen PENDING satış kaydını merkezde doğrular ve SETTLED yapar.
+    """
+    tx = db.query(SalesTransaction).filter(
+        SalesTransaction.transaction_uuid == transaction_uuid,
+        SalesTransaction.tenant_id == tenant_id
+    ).first()
+    if not tx:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Satış kaydı bulunamadı veya bu işletmeye ait değil."
+        )
+    if tx.status == "SETTLED":
+        return {"status": "ALREADY_SETTLED", "transaction_uuid": transaction_uuid}
+
+    tx.status = "SETTLED"
+    tx.notes = f"Merkezde onaylandı ve kesinleşti (Onaylayan: {current_user.username})"
+
+    audit = AuditLog(
+        tenant_id=tenant_id,
+        user_id=current_user.user_id,
+        action="TRANSACTION_RECONCILED",
+        entity_type="SalesTransaction",
+        entity_id=tx.id,
+        details={"transaction_uuid": transaction_uuid, "gross_amount": str(tx.gross_amount)}
+    )
+    db.add(audit)
+    db.commit()
+    return {"status": "SUCCESS", "transaction_uuid": transaction_uuid, "new_status": "SETTLED"}
 
 
 @router.post("/upload/sales/preview")
