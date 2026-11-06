@@ -308,3 +308,4 @@ class RetailDashboardView(QWidget):
 
         except Exception as e:
             print(f"Retail dashboard yenileme uyarısı: {e}")
+

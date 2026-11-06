@@ -1,0 +1,21 @@
+{
+  "tenant": {
+    "id": "T-MFG",
+    "name": "Akdeniz Süt & Gıda Sanayi Tic. A.Ş."
+  },
+  "upload_batch": "UBATCH-MFG-001",
+  "machines": [
+    "MAK-PAK-01",
+    "MAK-KES-01",
+    "MAK-MAY-01"
+  ],
+  "downtimes_count": 9,
+  "total_downtime_min": 200.0,
+  "delayed_orders": 1,
+  "reference_kpis": {
+    "packaging_planned": 1000.0,
+    "packaging_actual": 720.0,
+    "packaging_attainment_pct": 72.0,
+    "slicing_scrap_pct": 15.0
+  }
+}

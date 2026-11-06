@@ -190,3 +190,4 @@ class ModuleSelectDialog(QDialog):
         self.selected_module = key
         self.module_selected.emit(key)
         self.accept()
+

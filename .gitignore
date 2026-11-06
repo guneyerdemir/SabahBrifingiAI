@@ -31,6 +31,9 @@ data/storage/temp_uploads/*
 !data/storage/temp_uploads/.gitkeep
 data/storage/pdf_reports/*
 !data/storage/pdf_reports/.gitkeep
+data/test_data/raw/*.zip
+data/test_data/raw/*.xlsx
+
 
 # Logs & backups
 *.log

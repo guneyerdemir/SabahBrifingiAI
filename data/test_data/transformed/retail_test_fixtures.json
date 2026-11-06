@@ -1,0 +1,36 @@
+{
+  "tenant": {
+    "id": "T-RET",
+    "name": "Gurme Şarküteri Gıda Dağıtım A.Ş.",
+    "code": "GURME_SAR"
+  },
+  "branches": [
+    {
+      "id": "BR-KDK",
+      "code": "KADIKOY",
+      "name": "Kadıköy Şubesi (Merkez)",
+      "target": "55000.00"
+    },
+    {
+      "id": "BR-BSK",
+      "code": "BESIKTAS",
+      "name": "Beşiktaş Çarşı Şubesi",
+      "target": "40000.00"
+    },
+    {
+      "id": "BR-BKR",
+      "code": "BAKIRKOY",
+      "name": "Bakırköy Sahil Şubesi",
+      "target": "35000.00"
+    }
+  ],
+  "products_count": 8,
+  "batches_generated": 9,
+  "sample_date": "2026-11-05",
+  "reference_kpis": {
+    "kadikoy_gross_turnover": "70000.00",
+    "kadikoy_target": "55000.00",
+    "kadikoy_attainment_pct": "127.27",
+    "kadikoy_spoilage_cost": "1792.27"
+  }
+}
