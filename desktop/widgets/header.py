@@ -16,6 +16,7 @@ class HeaderWidget(QWidget):
     pdf_clicked = Signal()
     ai_clicked = Signal()
     search_changed = Signal(str)
+    module_switch_clicked = Signal()
 
     def __init__(self, initial_date: date, parent=None):
         super().__init__(parent)
@@ -26,21 +27,42 @@ class HeaderWidget(QWidget):
     def _init_ui(self):
         main_layout = QHBoxLayout(self)
         main_layout.setContentsMargins(10, 8, 10, 8)
-        main_layout.setSpacing(16)
+        main_layout.setSpacing(14)
 
-        # 1. Sol: Fabrika Başlığı
+        # 1. Sol: Şirket Başlığı ve Modül Değiştirme Düğmesi
         title_box = QVBoxLayout()
         title_box.setSpacing(2)
         
-        main_title = QLabel("Yönetici Operasyon Paneli")
-        main_title.setObjectName("HeaderTitle")
+        self.main_title = QLabel("Yönetici Operasyon Paneli")
+        self.main_title.setObjectName("HeaderTitle")
         
-        sub_title = QLabel("Akdeniz Plastik & Metal Sanayi A.Ş. • Günlük Üretim & Stok")
-        sub_title.setObjectName("HeaderSubtitle")
+        self.sub_title = QLabel("Akdeniz Plastik & Metal Sanayi A.Ş. • Günlük Üretim & Stok")
+        self.sub_title.setObjectName("HeaderSubtitle")
         
-        title_box.addWidget(main_title)
-        title_box.addWidget(sub_title)
+        title_box.addWidget(self.main_title)
+        title_box.addWidget(self.sub_title)
         main_layout.addLayout(title_box)
+
+        # Modül Değiştirme Butonu (Pill Badge)
+        self.module_btn = QPushButton("🔄 🏭 Üretim Modülü")
+        self.module_btn.setCursor(Qt.PointingHandCursor)
+        self.module_btn.setStyleSheet("""
+            QPushButton {
+                background: #1e293b;
+                color: #38bdf8;
+                border: 1px solid #38bdf8;
+                border-radius: 8px;
+                padding: 6px 12px;
+                font-weight: 800;
+                font-size: 11px;
+            }
+            QPushButton:hover {
+                background: #38bdf8;
+                color: #0d1117;
+            }
+        """)
+        self.module_btn.clicked.connect(self.module_switch_clicked.emit)
+        main_layout.addWidget(self.module_btn)
 
         main_layout.addStretch()
 
@@ -113,6 +135,53 @@ class HeaderWidget(QWidget):
         ai_btn.setCursor(Qt.PointingHandCursor)
         ai_btn.clicked.connect(self.ai_clicked.emit)
         main_layout.addWidget(ai_btn)
+
+    def update_header_info(self, info: dict, new_date: date):
+        self.current_date = new_date
+        self.date_picker.blockSignals(True)
+        self.date_picker.setDate(QDate(new_date.year, new_date.month, new_date.day))
+        self.date_picker.blockSignals(False)
+
+        self.main_title.setText(info.get("module_title", "Yönetici Operasyon Paneli"))
+        self.sub_title.setText(info.get("subtitle", ""))
+
+        is_retail = info.get("module") == "RETAIL"
+        btn_text = f"🔄 {info.get('badge', 'Modül Değiştir')}"
+        self.module_btn.setText(btn_text)
+        if is_retail:
+            self.module_btn.setStyleSheet("""
+                QPushButton {
+                    background: #1e293b;
+                    color: #34d399;
+                    border: 1px solid #34d399;
+                    border-radius: 8px;
+                    padding: 6px 12px;
+                    font-weight: 800;
+                    font-size: 11px;
+                }
+                QPushButton:hover {
+                    background: #34d399;
+                    color: #0d1117;
+                }
+            """)
+            self.search_input.setPlaceholderText("🔍 Şube, ürün veya parti ara...")
+        else:
+            self.module_btn.setStyleSheet("""
+                QPushButton {
+                    background: #1e293b;
+                    color: #38bdf8;
+                    border: 1px solid #38bdf8;
+                    border-radius: 8px;
+                    padding: 6px 12px;
+                    font-weight: 800;
+                    font-size: 11px;
+                }
+                QPushButton:hover {
+                    background: #38bdf8;
+                    color: #0d1117;
+                }
+            """)
+            self.search_input.setPlaceholderText("🔍 Sipariş, makine veya ürün ara...")
 
     def _on_date_changed(self, qdate: QDate):
         self.current_date = date(qdate.year(), qdate.month(), qdate.day())

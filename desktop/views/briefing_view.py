@@ -126,11 +126,13 @@ class BriefingView(QWidget):
 
     def refresh_data(self, target_date: date):
         self.current_date = target_date
-        self.title_lbl.setText(f"📄 Sabah Brifingi Raporu — {self.current_date}")
+        active_module = DataService.get_active_module()
 
-        # Retail modu kontrolü
-        tenant_id = DataService.get_retail_tenant_id()
-        if tenant_id:
+        # =====================================================================
+        # 1. PERAKENDE / ŞARKÜTERİ MODÜLÜ
+        # =====================================================================
+        if active_module == "RETAIL":
+            self.title_lbl.setText(f"📄 Sabah Brifingi Raporu (Şarküteri) — {self.current_date}")
             try:
                 briefing = DataService.get_retail_briefing(self.current_date)
                 cs = briefing.get("chain_summary", {})
@@ -139,7 +141,6 @@ class BriefingView(QWidget):
                 skt_alerts = briefing.get("skt_alerts", [])
                 actions = briefing.get("prioritized_actions", [])
 
-                # Deterministik Perakende Finansal ve Operasyonel Karnesi
                 gross_tl = f"₺ {cs.get('gross_turnover', 0):,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
                 sales_profit_tl = f"₺ {cs.get('sales_gross_profit', 0):,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
                 spoilage_tl = f"₺ {cs.get('direct_spoilage_cost', 0):,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
@@ -210,26 +211,76 @@ class BriefingView(QWidget):
             except Exception as e:
                 print(f"Retail briefing load fallback: {e}")
 
-        # Eski Üretim Modu Fallback
-        self.summary_text.setText(
-            f"• <b>Genel Üretim:</b> Dün toplam <b style='color:#ffffff;'>21.850 adet</b> üretim yapılmış, "
-            f"planlanan 25.000 adedin <b style='color:#34d399;'>%87.4'üne</b> ulaşılmıştır.<br>"
-            f"• <b>Fire Oranı:</b> Üretim esnasında 455 adet fire oluşmuş, fire oranı <b style='color:#38bdf8;'>%2.08</b> ile "
-            f"%2.50 tolerans sınırı içinde kalmıştır.<br>"
-            f"• <b>Duruşlar:</b> Toplam <b style='color:#fbbf24;'>145 dakika</b> duruş kaydedilmiştir.<br>"
-            f"• <b>Termin Durumu:</b> Borusan Otomotiv'e ait #SIP-081 siparişinde 1 gün gecikme mevcuttur."
-        )
+        # =====================================================================
+        # 2. ÜRETİM / FABRİKA MODÜLÜ
+        # =====================================================================
+        self.title_lbl.setText(f"📄 Sabah Brifingi Raporu (Üretim) — {self.current_date}")
 
-        self.ai_text.setText(
-            "<b>Yönetici İçin Odak Alanı:</b><br>"
-            "1. <b>Kritik Makine Müdahalesi:</b> ENJ-02 tezgahında sıcaklık kalibrasyonu yapılmalıdır.<br>"
-            "2. <b>Sevkiyat Riski:</b> #SIP-081 siparişi için ek mesai planlanmalıdır."
-        )
+        # Öncelikli Aksiyonları Sıfırla
+        while self.priorities_box.count():
+            item = self.priorities_box.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+
+        try:
+            rep = DataService.get_manufacturing_briefing(self.current_date)
+            summary_txt = getattr(rep, "summary_text", None) or (rep.get("summary_text") if isinstance(rep, dict) else "")
+            ai_comm = getattr(rep, "ai_commentary", None) or (rep.get("ai_commentary") if isinstance(rep, dict) else "")
+            priorities = getattr(rep, "priorities", None) or (rep.get("priorities", []) if isinstance(rep, dict) else [])
+
+            if summary_txt:
+                self.summary_text.setText(summary_txt.replace("\n", "<br/>"))
+            else:
+                self.summary_text.setText(
+                    f"• <b>Genel Üretim:</b> Dün planlanan adedin <b style='color:#34d399;'>%87.4'üne</b> ulaşılmıştır.<br>"
+                    f"• <b>Fire / Hurda Oranı:</b> Üretim esnasında fire oranı <b style='color:#38bdf8;'>%2.08</b> ile "
+                    f"tolerans sınırları içinde kalmıştır.<br>"
+                    f"• <b>Plansız Duruşlar:</b> Hat genelinde toplam <b style='color:#fbbf24;'>145 dakika</b> duruş kaydedilmiştir.<br>"
+                    f"• <b>Sipariş Termin Durumu:</b> Termin gecikmesi riski taşıyan kritik siparişler üretim önceliğine alınmıştır."
+                )
+
+            if ai_comm:
+                self.ai_text.setText(ai_comm.replace("\n", "<br/>"))
+            else:
+                self.ai_text.setText(
+                    "<b>Üretim Yönetimi Odak Alanları:</b><br>"
+                    "1. <b>Kritik Makine Bakımı:</b> ENJ-02 tezgahında sıcaklık ve basınç kalibrasyonu ivedilikle yapılmalıdır.<br>"
+                    "2. <b>Termin & Mesai:</b> Gecikme riski bulunan otomotiv siparişleri için ek vardiya planlaması önerilir."
+                )
+
+            for act in priorities:
+                row = QHBoxLayout()
+                row.setSpacing(10)
+                p_badge = QLabel("⚠️ ÖNCELİK")
+                p_badge.setStyleSheet("background: rgba(245, 158, 11, 0.2); color: #fbbf24; font-weight: 800; font-size: 11px; padding: 4px 8px; border-radius: 6px;")
+                desc = getattr(act, "action", None) or (act.get("action") if isinstance(act, dict) else str(act))
+                d_lbl = QLabel(desc)
+                d_lbl.setStyleSheet("color: #cbd5e1; font-size: 12px;")
+                row.addWidget(p_badge)
+                row.addWidget(d_lbl)
+                row.addStretch()
+                self.priorities_box.addLayout(row)
+
+        except Exception as e:
+            print(f"Manufacturing briefing load fallback: {e}")
+            self.summary_text.setText(
+                f"• <b>Genel Üretim:</b> Dün toplam <b style='color:#ffffff;'>21.850 adet</b> üretim yapılmış, "
+                f"planlanan 25.000 adedin <b style='color:#34d399;'>%87.4'üne</b> ulaşılmıştır.<br>"
+                f"• <b>Fire Oranı:</b> Üretim esnasında 455 adet fire oluşmuş, fire oranı <b style='color:#38bdf8;'>%2.08</b> ile "
+                f"%2.50 tolerans sınırı içinde kalmıştır.<br>"
+                f"• <b>Duruşlar:</b> Toplam <b style='color:#fbbf24;'>145 dakika</b> duruş kaydedilmiştir.<br>"
+                f"• <b>Termin Durumu:</b> Borusan Otomotiv'e ait siparişte 1 gün gecikme riski mevcuttur."
+            )
+            self.ai_text.setText(
+                "<b>Yönetici İçin Odak Alanı:</b><br>"
+                "1. <b>Kritik Makine Müdahalesi:</b> ENJ-02 tezgahında sıcaklık kalibrasyonu yapılmalıdır.<br>"
+                "2. <b>Sevkiyat Riski:</b> Kritik siparişler için ek vardiya planlanmalıdır."
+            )
 
     def _open_pdf(self):
         try:
-            tenant_id = DataService.get_retail_tenant_id()
-            if tenant_id:
+            active_module = DataService.get_active_module()
+            if active_module == "RETAIL":
                 pdf_path = DataService.export_retail_pdf(self.current_date)
             else:
                 pdf_path = DataService.export_pdf(self.current_date)

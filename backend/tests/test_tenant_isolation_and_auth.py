@@ -190,3 +190,4 @@ def test_cross_tenant_sync_rejected(client, setup_multi_tenant_db):
     )
     assert res.status_code == 404
     assert "bu işletmeye (tenant) ait değil" in res.json()["detail"]
+

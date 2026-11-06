@@ -24,6 +24,52 @@ from backend.app.adapters.excel_adapter import ExcelAdapter
 from backend.app.core.config import settings
 
 class DataService:
+    _active_module: str = "MANUFACTURING" # "MANUFACTURING" or "RETAIL"
+
+    @classmethod
+    def get_active_module(cls) -> str:
+        return getattr(cls, "_active_module", "MANUFACTURING")
+
+    @classmethod
+    def set_active_module(cls, module_name: str):
+        if module_name in ("MANUFACTURING", "RETAIL"):
+            cls._active_module = module_name
+
+    @classmethod
+    def get_company_info(cls) -> Dict[str, str]:
+        """Seçili aktif modüle göre şirket kimlik ve başlık bilgilerini döner."""
+        module = cls.get_active_module()
+        if module == "RETAIL":
+            db = SessionLocal()
+            try:
+                from backend.app.models.retail import RetailTenant
+                tenant = db.query(RetailTenant).first()
+                t_name = tenant.name if tenant else "Gurme Şarküteri A.Ş."
+                return {
+                    "module": "RETAIL",
+                    "module_title": "🧀 Şarküteri & Perakende Yönetici Asistanı",
+                    "company_name": t_name,
+                    "subtitle": f"{t_name} • Günlük Ciro, SKT & Kârlılık",
+                    "badge": "🧀 Şarküteri Modülü"
+                }
+            finally:
+                db.close()
+        else:
+            db = SessionLocal()
+            try:
+                from backend.app.models.production import Tenant
+                tenant = db.query(Tenant).first()
+                t_name = tenant.name if tenant else "Akdeniz Plastik & Metal Sanayi A.Ş."
+                return {
+                    "module": "MANUFACTURING",
+                    "module_title": "🏭 Üretim Yönetici Asistanı",
+                    "company_name": t_name,
+                    "subtitle": f"{t_name} • Günlük Üretim & Stok",
+                    "badge": "🏭 Üretim Modülü"
+                }
+            finally:
+                db.close()
+
     @staticmethod
     def get_latest_date() -> date:
         """En son veri tarihini döner."""
@@ -325,6 +371,16 @@ class DataService:
             "current_raw_material_stock": f"{curr_stock_kg:,.0f} Kg".replace(",", "."),
             "safety_status": "GÜVENLİ (Emniyet Seviyesinin Üzerinde)"
         }
+
+    @staticmethod
+    def get_manufacturing_briefing(target_date: date) -> Any:
+        """Üretim modülü için günlük sabah brifingi raporunu döner."""
+        db = SessionLocal()
+        try:
+            from backend.app.api.reports import get_daily_report
+            return get_daily_report(target_date=str(target_date), db=db)
+        finally:
+            db.close()
 
     @staticmethod
     def export_pdf(target_date: date) -> str:

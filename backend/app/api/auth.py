@@ -85,3 +85,4 @@ def login(request: LoginRequest, db: Session = Depends(get_db)):
 def get_me(current_user: AuthenticatedUser = Depends(get_current_user)):
     """Mevcut aktif oturum sahibinin bilgilerini döner."""
     return current_user
+

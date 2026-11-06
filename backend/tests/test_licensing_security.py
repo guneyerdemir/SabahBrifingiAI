@@ -70,3 +70,4 @@ def test_emergency_master_key_bypass_eliminated():
     hwid = get_formatted_hardware_id()
     res = verify_license_key(hwid, "SBAI-MASTER-EMERGENCY-2026")
     assert res["valid"] is False
+
