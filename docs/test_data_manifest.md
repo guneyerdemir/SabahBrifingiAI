@@ -104,3 +104,4 @@ Test ve doğrulama koşusu için:
 python scripts/verify_20_comprehensive_scenarios.py
 pytest backend/tests/test_kpi_verification_suite.py -v
 ```
+

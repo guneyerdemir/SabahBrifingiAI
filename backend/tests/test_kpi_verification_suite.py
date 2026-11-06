@@ -95,3 +95,4 @@ def test_ai4i_downtime_mapping(db_session):
     assert dt.category == "UNPLANNED"
     assert "HDF" in dt.reason
     assert dt.duration_min == 120.0
+
