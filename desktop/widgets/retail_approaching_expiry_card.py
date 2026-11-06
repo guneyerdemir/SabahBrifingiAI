@@ -143,3 +143,4 @@ class RetailApproachingExpiryCard(QFrame):
             r_layout.addWidget(risk_lbl)
 
             self.list_layout.addWidget(row)
+

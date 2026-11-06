@@ -141,3 +141,4 @@ class RetailSpoilageCard(QFrame):
             r_layout.addWidget(pbar)
 
             self.branches_layout.addWidget(row)
+

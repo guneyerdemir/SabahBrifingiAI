@@ -1,0 +1,9 @@
+{
+  "watch_folder": "C:\\SabahBrifingiAI\\data\\storage\\inbox",
+  "auto_import_enabled": true,
+  "schedule_type": "DAILY_TIME",
+  "daily_time": "07:30",
+  "interval_minutes": 30,
+  "last_run_at": "2026-11-06T19:22:27.512016",
+  "archive_processed": true
+}

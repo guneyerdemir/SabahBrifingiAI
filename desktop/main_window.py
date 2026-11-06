@@ -1,33 +1,43 @@
 """
 Sabah Brifingi AI — Ana Masaüstü Penceresi (PySide6)
 Sektörel modül desteği (Üretim vs Şarküteri), dinamik şirket kimliği,
-modüle özel dashboard ve sabah brifingi yönetimi.
+modüle tam izole dashboard ve alt ekranlar, otomatik klasör dinleme ve rapor senkronizasyonu.
 """
 
 import os
-from datetime import date
+from datetime import date, datetime
 from typing import Optional
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QHBoxLayout, QVBoxLayout,
     QStackedWidget, QMessageBox
 )
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 
 from desktop.theme import MAIN_STYLESHEET
 from desktop.data_service import DataService
 from desktop.widgets.sidebar import SidebarWidget
 from desktop.widgets.header import HeaderWidget
+
+# Üretim Modülü Görünümleri
 from desktop.views.dashboard_view import DashboardView
-from desktop.views.retail_dashboard_view import RetailDashboardView
 from desktop.views.daily_trend_view import DailyTrendView
 from desktop.views.stock_curve_view import StockCurveView
 from desktop.views.orders_view import OrdersView
 from desktop.views.briefing_view import BriefingView
+
+# Şarküteri / Perakende Modülü Görünümleri
+from desktop.views.retail_dashboard_view import RetailDashboardView
+from desktop.views.retail_branch_performance_view import RetailBranchPerformanceView
+from desktop.views.retail_expiry_radar_view import RetailExpiryRadarView
+from desktop.views.retail_briefing_view import RetailBriefingView
+
+# Diyaloglar ve Servisler
 from desktop.dialogs.upload_dialog import UploadDialog
 from desktop.dialogs.settings_dialog import SettingsDialog
 from desktop.dialogs.module_select_dialog import ModuleSelectDialog
 from desktop.dialogs.retail_spoilage_dialog import RetailSpoilageDialog
 from desktop.dialogs.retail_prep_dialog import RetailPrepDialog
+from backend.app.services.folder_watcher_service import FolderWatcherService
 
 
 class MainWindow(QMainWindow):
@@ -57,6 +67,7 @@ class MainWindow(QMainWindow):
 
         self._init_ui()
         self._apply_active_module(self.active_module)
+        self._init_folder_watcher_timer()
 
     def _init_ui(self):
         central_widget = QWidget()
@@ -90,7 +101,9 @@ class MainWindow(QMainWindow):
         # Sayfa Yığını (QStackedWidget)
         self.stack = QStackedWidget()
 
+        # ---------------------------------------------------------------------
         # Sayfa 0: Dashboard Slotu (Modüle göre Manufacturing veya Retail)
+        # ---------------------------------------------------------------------
         self.mfg_dashboard_view = DashboardView(self.current_date)
         self.retail_dashboard_view = RetailDashboardView(self.current_date)
 
@@ -99,46 +112,105 @@ class MainWindow(QMainWindow):
         self.dashboard_stack.addWidget(self.retail_dashboard_view)  # 1: RETAIL
         self.stack.addWidget(self.dashboard_stack)                 # Index 0
 
-        # Sayfa 1: Gün Gün Gerçekleşen Hedef Grafiği
+        # ---------------------------------------------------------------------
+        # Sayfa 1: Üretim Hedef Grafiği VS Şarküteri Şube Performansları
+        # ---------------------------------------------------------------------
         self.trend_view = DailyTrendView(self.current_date)
-        self.stack.addWidget(self.trend_view)                      # Index 1
+        self.retail_branch_view = RetailBranchPerformanceView(self.current_date)
 
-        # Sayfa 2: Ürün - Hammadde Stok Durum Eğrisi
+        self.page1_stack = QStackedWidget()
+        self.page1_stack.addWidget(self.trend_view)                 # 0: MFG
+        self.page1_stack.addWidget(self.retail_branch_view)         # 1: RETAIL
+        self.stack.addWidget(self.page1_stack)                     # Index 1
+
+        # ---------------------------------------------------------------------
+        # Sayfa 2: Üretim Stok Eğrisi VS Şarküteri SKT Risk Radarı
+        # ---------------------------------------------------------------------
         self.stock_view = StockCurveView(self.current_date)
-        self.stack.addWidget(self.stock_view)                      # Index 2
+        self.retail_expiry_view = RetailExpiryRadarView(self.current_date)
 
-        # Sayfa 3: Sipariş Takip Ekranı
+        self.page2_stack = QStackedWidget()
+        self.page2_stack.addWidget(self.stock_view)                 # 0: MFG
+        self.page2_stack.addWidget(self.retail_expiry_view)         # 1: RETAIL
+        self.stack.addWidget(self.page2_stack)                     # Index 2
+
+        # ---------------------------------------------------------------------
+        # Sayfa 3: Sipariş Takip Ekranı (Üretim)
+        # ---------------------------------------------------------------------
         self.orders_view = OrdersView()
         self.stack.addWidget(self.orders_view)                     # Index 3
 
-        # Sayfa 4: Sabah Brifingi (A4 & PDF)
+        # ---------------------------------------------------------------------
+        # Sayfa 4: Sabah Brifingi (Üretim A4 VS Şarküteri A4)
+        # ---------------------------------------------------------------------
         self.briefing_view = BriefingView(self.current_date)
-        self.stack.addWidget(self.briefing_view)                   # Index 4
+        self.retail_briefing_view = RetailBriefingView(self.current_date)
+
+        self.page4_stack = QStackedWidget()
+        self.page4_stack.addWidget(self.briefing_view)              # 0: MFG
+        self.page4_stack.addWidget(self.retail_briefing_view)       # 1: RETAIL
+        self.stack.addWidget(self.page4_stack)                     # Index 4
 
         content_layout.addWidget(self.stack)
         root_layout.addWidget(content_area)
 
+    def _init_folder_watcher_timer(self):
+        """Otomatik klasör dinleme arka plan zamanlayıcısı (Her 60 saniyede bir kontrol)."""
+        self.watcher_timer = QTimer(self)
+        self.watcher_timer.timeout.connect(self._check_folder_schedule)
+        self.watcher_timer.start(60000) # 60 saniye
+        self.last_auto_import_date = None
+
+    def _check_folder_schedule(self):
+        """Ayarlanan saat geldiğinde klasörü otomatik tara ve içe aktar."""
+        try:
+            cfg = FolderWatcherService.get_config()
+            if not cfg.get("auto_import_enabled", True):
+                return
+
+            now = datetime.now()
+            today_str = now.strftime("%Y-%m-%d")
+            sched_time = cfg.get("daily_time", "07:30")
+
+            current_hm = now.strftime("%H:%M")
+
+            # Eğer ayarlanan saatteyiz ve bugün henüz çalışmadıysa
+            if current_hm == sched_time and self.last_auto_import_date != today_str:
+                self.last_auto_import_date = today_str
+                res = FolderWatcherService.scan_and_import()
+                if res.get("imported_count", 0) > 0:
+                    # Yeni veri geldi, dashboard ve raporları yenile
+                    self._on_upload_success()
+        except Exception as e:
+            import logging
+            logging.error(f"Folder watcher schedule error: {e}")
+
     def _apply_active_module(self, module_name: str):
-        """Aktif modülü ayarlar, tüm başlıkları, dashboard'u ve verileri senkronize eder."""
+        """Aktif modülü ayarlar, tüm alt ekranları ve verileri tam izole şekilde senkronize eder."""
         self.active_module = module_name
         DataService.set_active_module(module_name)
 
         info = DataService.get_company_info()
+        mod_idx = 1 if module_name == "RETAIL" else 0
+
+        # Tüm alt ekran stack'lerini doğru sektörel görünüme geçir
+        self.dashboard_stack.setCurrentIndex(mod_idx)
+        self.page1_stack.setCurrentIndex(mod_idx)
+        self.page2_stack.setCurrentIndex(mod_idx)
+        self.page4_stack.setCurrentIndex(mod_idx)
 
         # Tarihi modüle göre ayarla
         if module_name == "RETAIL":
             self.current_date = DataService.get_retail_latest_date()
-            self.dashboard_stack.setCurrentIndex(1) # Retail Dashboard
         else:
             self.current_date = DataService.get_latest_date()
-            self.dashboard_stack.setCurrentIndex(0) # Manufacturing Dashboard
 
         # Başlık ve Header güncellemesi
         self.setWindowTitle(f"Sabah Brifingi AI — {info.get('module_title', '')}")
         self.header.update_header_info(info, self.current_date)
         self.sidebar.rebuild_menu(module_name)
 
-        # Aktif görünümleri tazele
+        # Sadece ilgili modülün sayfalarını tazele (Veri karışmasını engeller)
         self._refresh_all_views()
 
     def _open_module_selector(self):
@@ -149,32 +221,36 @@ class MainWindow(QMainWindow):
                 self._apply_active_module(dlg.selected_module)
 
     def _refresh_all_views(self):
-        """Tüm sayfalara güncel tarihi ve veri setini iletir."""
+        """Yalnızca aktif sektörel modüle ait sayfaları yeniler, veri karışmasını önler."""
         if self.active_module == "RETAIL":
             self.retail_dashboard_view.refresh_data(self.current_date)
+            self.retail_branch_view.refresh_data(self.current_date)
+            self.retail_expiry_view.refresh_data(self.current_date)
+            self.retail_briefing_view.refresh_data(self.current_date)
         else:
             self.mfg_dashboard_view.refresh_data(self.current_date)
             self.trend_view.refresh_data(self.current_date)
             self.stock_view.refresh_data(self.current_date)
-
-        self.briefing_view.refresh_data(self.current_date)
+            self.orders_view.load_orders()
+            self.briefing_view.refresh_data(self.current_date)
 
     def _on_page_changed(self, index: int):
         if index == 5: # Ayarlar butonu
             dlg = SettingsDialog(self)
-            dlg.exec()
+            if dlg.exec() == SettingsDialog.Accepted:
+                self._refresh_all_views()
             self.sidebar._set_active_by_page_index(self.stack.currentIndex())
         elif index == 9: # ERP / Excel İçe Aktar
             self._open_upload_dialog()
             self.sidebar._set_active_by_page_index(self.stack.currentIndex())
         elif index == 7: # Fire & Zayiat
             dlg = RetailSpoilageDialog(self)
-            dlg.spoilage_saved.connect(lambda: self.briefing_view.refresh_data(self.current_date))
+            dlg.spoilage_saved.connect(self._refresh_all_views)
             dlg.exec()
             self.sidebar._set_active_by_page_index(self.stack.currentIndex())
         elif index == 8: # Kesim & Reçete Dönüşümü
             dlg = RetailPrepDialog(self)
-            dlg.prep_saved.connect(lambda: self.briefing_view.refresh_data(self.current_date))
+            dlg.prep_saved.connect(self._refresh_all_views)
             dlg.exec()
             self.sidebar._set_active_by_page_index(self.stack.currentIndex())
         else:
@@ -196,7 +272,6 @@ class MainWindow(QMainWindow):
             self.current_date = DataService.get_latest_date()
         self.header.update_header_info(DataService.get_company_info(), self.current_date)
         self._refresh_all_views()
-        self.orders_view.load_orders()
 
     def _open_pdf(self):
         try:
@@ -219,6 +294,10 @@ class MainWindow(QMainWindow):
 
     def _on_search(self, query: str):
         if query.strip():
-            self.stack.setCurrentIndex(3)
-            self.sidebar._set_active_by_page_index(3)
-            self.orders_view._on_search(query)
+            if self.active_module == "RETAIL":
+                self.stack.setCurrentIndex(2) # SKT Risk radarına git
+                self.sidebar._set_active_by_page_index(2)
+            else:
+                self.stack.setCurrentIndex(3) # Sipariş takibe git
+                self.sidebar._set_active_by_page_index(3)
+                self.orders_view._on_search(query)

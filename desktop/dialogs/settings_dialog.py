@@ -6,9 +6,10 @@ KPI eşik değerleri, Faz 2 Ortak Ağ Klasörü İzleyicisi, ERP simülatör ve 
 from PySide6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit,
     QPushButton, QSpinBox, QDoubleSpinBox, QTabWidget,
-    QWidget, QMessageBox, QFrame, QCheckBox, QApplication
+    QWidget, QMessageBox, QFrame, QCheckBox, QApplication,
+    QFileDialog, QTimeEdit
 )
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTime
 
 from backend.app.core.licensing import (
     get_formatted_hardware_id,
@@ -16,7 +17,7 @@ from backend.app.core.licensing import (
     save_license,
     verify_license_key
 )
-from backend.app.analytics.network_watcher import NetworkWatcherService
+from backend.app.services.folder_watcher_service import FolderWatcherService
 
 class SettingsDialog(QDialog):
     def __init__(self, parent=None):
@@ -104,74 +105,116 @@ class SettingsDialog(QDialog):
 
         tabs.addTab(t1, "📊 KPI Eşikleri")
 
-        # Tab 2: Ortak Ağ Klasörü İzleyicisi (Faz 2)
+        # Tab 2: Klasör Dinleme & Otomatik İçe Aktarma
         t2 = QWidget()
         l2 = QVBoxLayout(t2)
-        l2.setSpacing(12)
+        l2.setSpacing(10)
 
-        is_p2 = self.watcher_service.is_unlocked()
+        watcher_cfg = FolderWatcherService.get_config()
 
-        # Faz 2 Durum Kartı
+        # Bilgi ve Durum Kartı
         badge_box = QFrame()
-        badge_box.setStyleSheet(f"""
-            QFrame {{
-                background: {'#064e3b' if is_p2 else '#23180c'};
-                border: 1px solid {'#10b981' if is_p2 else '#f59e0b'};
+        badge_box.setStyleSheet("""
+            QFrame {
+                background: #0f2338;
+                border: 1px solid #38bdf8;
                 border-radius: 8px;
                 padding: 10px;
-            }}
+            }
         """)
         badge_l = QVBoxLayout(badge_box)
         badge_l.setSpacing(4)
 
-        badge_header = QLabel(
-            "✅ FAZ 2 KURUMSAL OTOMASYON AKTİF" if is_p2 else
-            "🔒 FAZ 2 KURUMSAL OTOMASYON (KİLİTLİ)"
-        )
-        badge_header.setStyleSheet(
-            "font-weight: 800; font-size: 13px; color: #34d399;" if is_p2 else
-            "font-weight: 800; font-size: 13px; color: #fbbf24;"
-        )
+        badge_header = QLabel("⚡ OTOMATİK KLASÖR DİNLEME & MODÜL İZOLASYONU")
+        badge_header.setStyleSheet("font-weight: 800; font-size: 12px; color: #38bdf8;")
         badge_desc = QLabel(
-            "Şeflerin ve birim sorumlularının ağ klasörüne bıraktığı Excel/CSV dosyaları "
-            "her sabah yönetici müdahalesi olmadan otomatik taranır, veritabanına işlenir "
-            "ve brifing raporu hazır edilir."
+            "ERP'den dışa aktarılan veya ortak klasöre bırakılan Excel/CSV dosyaları otomatik taranır. "
+            "Sistem dosya başlıklarını inceleyerek Şarküteri ve Üretim kayıtlarını hatasız ayrıştırır, "
+            "verilerin birbirine karışmasını engeller ve raporları anında yeniler."
         )
         badge_desc.setWordWrap(True)
-        badge_desc.setStyleSheet("font-size: 11px; color: #e2e8f0;")
+        badge_desc.setStyleSheet("font-size: 11px; color: #cbd5e1;")
 
         badge_l.addWidget(badge_header)
         badge_l.addWidget(badge_desc)
         l2.addWidget(badge_box)
 
-        # Ağ Klasör Yolu
-        l2.addWidget(QLabel("Ortak Ağ Klasör Yolu (UNC veya Yerel Paylaşım Sürücüsü):"))
-        self.net_path = QLineEdit(r"\\FabrikaSunucu\SabahBrifingi_Havuz\GelenVeriler")
-        self.net_path.setEnabled(is_p2)
-        if not is_p2:
-            self.net_path.setStyleSheet("background: #11151c; color: #64748b; border: 1px dashed #334155;")
-        l2.addWidget(self.net_path)
+        # Klasör Yolu Seçimi
+        l2.addWidget(QLabel("<b>İzlenecek Klasör Yolu (ERP Export / Veri Havuzu):</b>"))
+        folder_row = QHBoxLayout()
+        self.txt_watch_folder = QLineEdit(watcher_cfg.get("watch_folder", ""))
+        self.txt_watch_folder.setPlaceholderText("Örn: C:\\SabahBrifingiAI\\data\\storage\\inbox")
 
-        # Seçenekler
-        self.chk_auto = QCheckBox("Her sabah saat 07:00'de otomatik içe aktar ve analiz et")
-        self.chk_auto.setChecked(is_p2)
-        self.chk_auto.setEnabled(is_p2)
-        l2.addWidget(self.chk_auto)
+        btn_browse = QPushButton("📁 Gözat...")
+        btn_browse.setStyleSheet("""
+            QPushButton {
+                background: #1e293b;
+                color: #ffffff;
+                font-weight: 700;
+                padding: 6px 12px;
+                border: 1px solid #475569;
+                border-radius: 6px;
+            }
+            QPushButton:hover {
+                background: #334155;
+            }
+        """)
+        btn_browse.setCursor(Qt.PointingHandCursor)
+        btn_browse.clicked.connect(self._browse_watch_folder)
 
-        self.chk_archive = QCheckBox("İşlenen dosyaları otomatik olarak 'Arsiv' klasörüne taşı")
-        self.chk_archive.setChecked(True)
-        self.chk_archive.setEnabled(is_p2)
+        folder_row.addWidget(self.txt_watch_folder, 1)
+        folder_row.addWidget(btn_browse)
+        l2.addLayout(folder_row)
+
+        # Saat ve Otomatik Aktarım Ayarları
+        time_row = QHBoxLayout()
+        self.chk_auto = QCheckBox("Zaman Ayarlı Otomatik İçe Aktarmayı Etkinleştir")
+        self.chk_auto.setChecked(watcher_cfg.get("auto_import_enabled", True))
+
+        t_val = watcher_cfg.get("daily_time", "07:30")
+        try:
+            h, m = [int(x) for x in t_val.split(":")]
+            q_time = QTime(h, m)
+        except Exception:
+            q_time = QTime(7, 30)
+
+        self.time_picker = QTimeEdit(q_time)
+        self.time_picker.setDisplayFormat("HH:mm")
+        self.time_picker.setStyleSheet("background: #0d1117; color: #ffffff; padding: 4px; border: 1px solid #334155;")
+
+        time_row.addWidget(self.chk_auto)
+        time_row.addSpacing(10)
+        time_row.addWidget(QLabel("Her Sabah Saat:"))
+        time_row.addWidget(self.time_picker)
+        time_row.addStretch()
+        l2.addLayout(time_row)
+
+        self.chk_archive = QCheckBox("İşlenen dosyaları otomatik olarak 'arsiv' klasörüne taşı (Mükerrerliği önler)")
+        self.chk_archive.setChecked(watcher_cfg.get("archive_processed", True))
         l2.addWidget(self.chk_archive)
 
-        if not is_p2:
-            info_label = QLabel(
-                "💡 <i>İkinci faz çalışmaya geçildiğinde, lisans anahtarınız güncellenerek bu özellik anında aktif edilebilir.</i>"
-            )
-            info_label.setStyleSheet("color: #94a3b8; font-size: 11px;")
-            l2.addWidget(info_label)
+        # Manuel Tara ve Aktar Butonu
+        btn_scan_now = QPushButton("🔄 Bu Klasörü Şimdi Tara ve İçe Aktar")
+        btn_scan_now.setStyleSheet("""
+            QPushButton {
+                background: #10b981;
+                color: #ffffff;
+                font-weight: 800;
+                font-size: 12px;
+                padding: 8px 16px;
+                border: none;
+                border-radius: 6px;
+            }
+            QPushButton:hover {
+                background: #059669;
+            }
+        """)
+        btn_scan_now.setCursor(Qt.PointingHandCursor)
+        btn_scan_now.clicked.connect(self._run_scan_now)
+        l2.addWidget(btn_scan_now)
 
         l2.addStretch()
-        tabs.addTab(t2, "🌐 Ağ İzleyici (Faz 2)")
+        tabs.addTab(t2, "📂 Klasör Dinleme & Otomasyon")
 
         # Tab 3: ERP Entegrasyonu
         t3 = QWidget()
@@ -278,6 +321,37 @@ class SettingsDialog(QDialog):
         btn_box.addWidget(save_btn)
         layout.addLayout(btn_box)
 
+    def _browse_watch_folder(self):
+        folder = QFileDialog.getExistingDirectory(self, "İzlenecek Klasörü Seçiniz", self.txt_watch_folder.text())
+        if folder:
+            self.txt_watch_folder.setText(folder)
+
+    def _run_scan_now(self):
+        # Önce mevcut yolu kaydet
+        folder = self.txt_watch_folder.text().strip()
+        if not folder:
+            QMessageBox.warning(self, "Uyarı", "Lütfen geçerli bir klasör yolu belirtiniz.")
+            return
+
+        cfg = FolderWatcherService.get_config()
+        cfg["watch_folder"] = folder
+        cfg["auto_import_enabled"] = self.chk_auto.isChecked()
+        cfg["daily_time"] = self.time_picker.time().toString("HH:mm")
+        cfg["archive_processed"] = self.chk_archive.isChecked()
+        FolderWatcherService.save_config(cfg)
+
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            res = FolderWatcherService.scan_and_import()
+        finally:
+            QApplication.restoreOverrideCursor()
+
+        if res.get("imported_count", 0) > 0:
+            details = "\n".join([f"• {f['filename']} -> [{f['module']}] ({f.get('records', 0)} kayıt)" for f in res.get("files_processed", [])])
+            QMessageBox.information(self, "İçe Aktarma Başarılı", f"{res['message']}\n\nİşlenen Dosyalar:\n{details}")
+        else:
+            QMessageBox.information(self, "Klasör Taraması", res.get("message", "Yeni dosya bulunamadı."))
+
     def _upgrade_license(self):
         key = self.upgrade_key_input.text().strip()
         if not key:
@@ -298,5 +372,14 @@ class SettingsDialog(QDialog):
         self.accept()
 
     def _save(self):
-        QMessageBox.information(self, "Bilgi", "Ayarlar yerel veritabanına kaydedildi.")
+        folder = self.txt_watch_folder.text().strip()
+        if folder:
+            cfg = FolderWatcherService.get_config()
+            cfg["watch_folder"] = folder
+            cfg["auto_import_enabled"] = self.chk_auto.isChecked()
+            cfg["daily_time"] = self.time_picker.time().toString("HH:mm")
+            cfg["archive_processed"] = self.chk_archive.isChecked()
+            FolderWatcherService.save_config(cfg)
+
+        QMessageBox.information(self, "Bilgi", "Ayarlar ve klasör dinleme yapılandırması başarıyla kaydedildi.")
         self.accept()
