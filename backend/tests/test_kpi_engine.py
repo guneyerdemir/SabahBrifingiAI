@@ -6,6 +6,8 @@ from backend.app.analytics.kpi_engine import (
     calculate_scrap_rate,
     calculate_downtime_rate,
     calculate_otif,
+    calculate_oee,
+    calculate_recipe_variance,
     aggregate_production_metrics,
     aggregate_downtime_metrics,
     aggregate_order_metrics,
@@ -89,3 +91,34 @@ def test_aggregate_order_metrics():
     assert summary["late_orders"][0]["order_no"] == "ORD-1"
     assert len(summary["due_today_orders"]) == 1
     assert summary["otif_pct"] == 50.0 # 2 vadesi gelenden 1'i tamamlandı
+
+def test_calculate_oee():
+    # 480 dk planlanan, 48 dk duruş -> %90 Kullanılabilirlik
+    # 1000 planlanan, 950 fiili -> %95 Performans
+    # 950 fiili, 902.5 sağlam -> %95 Kalite
+    # OEE = 0.90 * 0.95 * 0.95 * 100 = %81.225 -> %81.22
+    res = calculate_oee(
+        planned_runtime_min=480,
+        downtime_min=48,
+        planned_qty=1000,
+        actual_qty=950,
+        good_qty=902.5,
+        scrap_qty=47.5
+    )
+    assert res["availability_pct"] == 90.0
+    assert res["performance_pct"] == 95.0
+    assert res["quality_pct"] == 95.0
+    assert res["oee_pct"] == 81.22
+
+def test_calculate_recipe_variance():
+    # Standart: 10.0 kg, Fiili: 11.5 kg -> +%15 sapma (Kritik)
+    res = calculate_recipe_variance(10.0, 11.5, total_produced_qty=100)
+    assert res["variance_pct"] == 15.0
+    assert res["variance_per_unit"] == 1.5
+    assert res["total_excess_qty"] == 150.0
+    assert res["status"] == "CRITICAL"
+
+    # Standart: 10.0 kg, Fiili: 9.7 kg -> -%3 sapma (Tasarruf)
+    res_save = calculate_recipe_variance(10.0, 9.7)
+    assert res_save["variance_pct"] == -3.0
+    assert res_save["status"] == "SAVING"

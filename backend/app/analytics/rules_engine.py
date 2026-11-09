@@ -126,7 +126,7 @@ def evaluate_deviations_and_actions(
             "description": f"En çok duruşa yol açan '{top_reason}' konusu için bakım ekibiyle arıza müdahale raporu hazırlanmalı.",
             "assigned_role": "Bakım Onarım Şefi",
             "priority": "P1_URGENT",
-            "verification_method": "Bakım arıza kayıt fişi ve parça değişim kaydı."
+            "verification_method": "Bakım arıza kayıt formu ve parça değişim kaydı."
         })
 
     # Kronik Duruş Yaşayan Makineler (Günde 3+ duruş)
@@ -195,6 +195,46 @@ def evaluate_deviations_and_actions(
             "actual_value": float(data_quality["score_pct"]),
             "threshold_value": 80.0,
             "source_refs": {"notes": data_quality.get("notes", [])}
+        })
+
+    # 6. KURAL: Reçete ve Hammadde Sarfiyat Sapması
+    for rv in prod_summary.get("recipe_variances", []):
+        if rv.get("status") == "CRITICAL":
+            p_code = rv.get("product_code", "")
+            m_code = rv.get("machine_code", "")
+            var_pct = rv.get("variance_pct", 0.0)
+            alerts.append({
+                "severity": "CRITICAL",
+                "category": "RECIPE_VARIANCE",
+                "title": f"Aşırı Reçete Sarfiyatı: {p_code} (+%{var_pct:.1f})",
+                "message": f"{m_code} tezgahında standart reçete tüketimi %{var_pct:.1f} aşıldı. Hammadde israfı ve reçete sapması tespit edildi.",
+                "actual_value": var_pct,
+                "threshold_value": 10.0,
+                "source_refs": {"product_code": p_code, "machine_code": m_code}
+            })
+            actions.append({
+                "title": "Reçete Dozajlama ve Ekstrüzyon Kalibrasyonu",
+                "description": f"{p_code} üretiminde reçete standartlarına dönülmesi için dozajlama terazisi ve hammadde besleme parametreleri denetlenmeli.",
+                "assigned_role": "Üretim Mühendisi",
+                "priority": "P1_URGENT",
+                "verification_method": "Laboratuvar sarfiyat test raporu."
+            })
+
+    # 7. KURAL: Genel Ekipman Etkinliği (OEE) Kontrolü
+    oee = prod_summary.get("overall_oee_pct")
+    if oee is not None and oee < 70.0:
+        alerts.append({
+            "severity": "CRITICAL" if oee < 60.0 else "WARNING",
+            "category": "OEE",
+            "title": f"Düşük OEE Göstergesi (%{oee:.1f})",
+            "message": f"Genel Ekipman Etkinliği %{oee:.1f} seviyesinde kaldı (Dünya standardı hedefi: %85.0).",
+            "actual_value": oee,
+            "threshold_value": 70.0,
+            "source_refs": {
+                "availability": prod_summary.get("overall_availability_pct"),
+                "performance": prod_summary.get("overall_performance_pct"),
+                "quality": prod_summary.get("overall_quality_pct")
+            }
         })
 
     # Öncelik sıralaması: P1_URGENT en üstte, en fazla 5 aksiyon

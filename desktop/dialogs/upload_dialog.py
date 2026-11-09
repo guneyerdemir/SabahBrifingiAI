@@ -4,6 +4,7 @@ Sürükle-bırak veya dosya seçici ile fabrikasyon verilerini yerel SQLite'a ak
 """
 
 from pathlib import Path
+from datetime import date
 from PySide6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QFileDialog, QMessageBox, QFrame

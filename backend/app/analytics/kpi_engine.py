@@ -48,6 +48,97 @@ def calculate_otif(delivered_in_full_count: int, total_due_count: int) -> Option
     return round((delivered_in_full_count / total_due_count) * 100.0, 2)
 
 
+def calculate_oee(
+    planned_runtime_min: Optional[float],
+    downtime_min: Optional[float],
+    planned_qty: Optional[float],
+    actual_qty: Optional[float],
+    good_qty: Optional[float] = None,
+    scrap_qty: Optional[float] = None
+) -> Dict[str, Optional[float]]:
+    """
+    Genel Ekipman Etkinliği (OEE) ve üç temel bileşenini deterministik olarak hesaplar:
+    1. Kullanılabilirlik (Availability %) = (Çalışma Süresi / Planlanan Çalışma Süresi) * 100
+    2. Performans (Performance %) = (Fiili Üretim / Planlanan Üretim) * 100
+    3. Kalite (Quality %) = (Sağlam Mamul / Fiili Üretim) * 100
+    OEE % = (Availability * Performance * Quality) / 10000
+    """
+    if not planned_runtime_min or planned_runtime_min <= 0:
+        availability_pct = None
+    else:
+        dt = downtime_min or 0.0
+        operating_time = max(0.0, planned_runtime_min - dt)
+        availability_pct = round((operating_time / planned_runtime_min) * 100.0, 2)
+
+    if not planned_qty or planned_qty <= 0 or actual_qty is None:
+        performance_pct = None
+    else:
+        performance_pct = round((actual_qty / planned_qty) * 100.0, 2)
+
+    if not actual_qty or actual_qty <= 0:
+        quality_pct = None
+    else:
+        actual_good = good_qty if good_qty is not None else (actual_qty - (scrap_qty or 0.0))
+        actual_good = max(0.0, actual_good)
+        quality_pct = round((actual_good / actual_qty) * 100.0, 2)
+
+    if availability_pct is not None and performance_pct is not None and quality_pct is not None:
+        effective_perf = min(performance_pct, 120.0)
+        oee_val = (availability_pct / 100.0) * (effective_perf / 100.0) * (quality_pct / 100.0) * 100.0
+        oee_pct = round(oee_val, 2)
+    else:
+        oee_pct = None
+
+    return {
+        "availability_pct": availability_pct,
+        "performance_pct": performance_pct,
+        "quality_pct": quality_pct,
+        "oee_pct": oee_pct
+    }
+
+
+def calculate_recipe_variance(
+    standard_qty_per_unit: Optional[float],
+    actual_qty_per_unit: Optional[float],
+    total_produced_qty: Optional[float] = None
+) -> Dict[str, Any]:
+    """
+    Reçete ve standart sarfiyat sapma analizini gerçekleştirir.
+    Formül: ((Fiili Sarfiyat - Standart Sarfiyat) / Standart Sarfiyat) * 100
+    """
+    if standard_qty_per_unit is None or standard_qty_per_unit <= 0 or actual_qty_per_unit is None:
+        return {
+            "standard_per_unit": standard_qty_per_unit,
+            "actual_per_unit": actual_qty_per_unit,
+            "variance_per_unit": None,
+            "variance_pct": None,
+            "total_excess_qty": None,
+            "status": "NORMAL"
+        }
+
+    diff = round(actual_qty_per_unit - standard_qty_per_unit, 4)
+    pct = round((diff / standard_qty_per_unit) * 100.0, 2)
+    total_excess = round(diff * (total_produced_qty or 1.0), 2) if total_produced_qty else None
+
+    if pct > 10.0:
+        status = "CRITICAL"
+    elif pct > 4.0:
+        status = "WARNING"
+    elif pct < -2.0:
+        status = "SAVING"
+    else:
+        status = "NORMAL"
+
+    return {
+        "standard_per_unit": standard_qty_per_unit,
+        "actual_per_unit": actual_qty_per_unit,
+        "variance_per_unit": diff,
+        "variance_pct": pct,
+        "total_excess_qty": total_excess,
+        "status": status
+    }
+
+
 def aggregate_production_metrics(records: List[Dict[str, Any]]) -> Dict[str, Any]:
     """
     Üretim kayıtlarından fabrika, makine ve vardiya düzeyinde KPI özetlerini çıkarır.
@@ -66,7 +157,8 @@ def aggregate_production_metrics(records: List[Dict[str, Any]]) -> Dict[str, Any
     # Makine ve Vardiya bazında toplamlar
     by_machine = defaultdict(lambda: {
         "planned_qty": 0.0, "actual_qty": 0.0, "scrap_qty": 0.0, "good_qty": 0.0,
-        "has_planned": False, "has_actual": False, "has_scrap": False, "downtime_min": 0.0
+        "has_planned": False, "has_actual": False, "has_scrap": False, "downtime_min": 0.0,
+        "planned_runtime_min": 0.0, "actual_runtime_min": 0.0
     })
     
     by_shift = defaultdict(lambda: {
@@ -124,16 +216,40 @@ def aggregate_production_metrics(records: List[Dict[str, Any]]) -> Dict[str, Any
         prt = r.get("planned_runtime_min")
         if prt is not None:
             total_planned_runtime += prt
+            by_machine[mach]["planned_runtime_min"] += prt
         art = r.get("actual_runtime_min")
         if art is not None:
             total_actual_runtime += art
+            by_machine[mach]["actual_runtime_min"] += art
             
         by_product[p_code]["product_name"] = p_name
+
+    # Reçete ve sarfiyat sapma tespiti
+    recipe_variances = []
+    for r in records:
+        extra = r.get("raw_extra") or {}
+        std_c = extra.get("standard_consumption_per_unit") or extra.get("standard_milk_per_kg")
+        act_c = extra.get("actual_consumption_per_unit") or extra.get("actual_milk_per_kg")
+        if std_c is not None and act_c is not None:
+            rv = calculate_recipe_variance(float(std_c), float(act_c), r.get("actual_qty"))
+            rv["machine_code"] = r.get("machine_code")
+            rv["product_code"] = r.get("product_code")
+            recipe_variances.append(rv)
 
     # Genel fabrika oranları
     overall_attainment = calculate_attainment(total_planned if has_planned else None, total_actual if has_actual else None)
     overall_scrap_pct = calculate_scrap_rate(total_scrap if has_scrap else None, total_actual if has_actual else None)
     att_diff_qty, att_diff_pct = calculate_deviation(total_planned if has_planned else None, total_actual if has_actual else None)
+
+    # Genel Fabrika OEE'si
+    overall_oee_res = calculate_oee(
+        total_planned_runtime if total_planned_runtime > 0 else None,
+        None,
+        total_planned if has_planned else None,
+        total_actual if has_actual else None,
+        total_good if total_good > 0 else None,
+        total_scrap if has_scrap else None
+    )
     
     # Makine listesi çıktısı
     machines_summary = []
@@ -141,9 +257,12 @@ def aggregate_production_metrics(records: List[Dict[str, Any]]) -> Dict[str, Any
         m_planned = mdata["planned_qty"] if mdata["has_planned"] else None
         m_actual = mdata["actual_qty"] if mdata["has_actual"] else None
         m_scrap = mdata["scrap_qty"] if mdata["has_scrap"] else None
+        m_good = mdata["good_qty"] if mdata["good_qty"] > 0 else None
+        m_prt = mdata["planned_runtime_min"] if mdata["planned_runtime_min"] > 0 else None
         
         m_att = calculate_attainment(m_planned, m_actual)
         m_scr_pct = calculate_scrap_rate(m_scrap, m_actual)
+        m_oee = calculate_oee(m_prt, mdata["downtime_min"], m_planned, m_actual, m_good, m_scrap)
         
         status = "NORMAL"
         if m_att is not None and m_att < 85.0:
@@ -159,6 +278,10 @@ def aggregate_production_metrics(records: List[Dict[str, Any]]) -> Dict[str, Any
             "scrap_qty": m_scrap,
             "scrap_pct": m_scr_pct,
             "downtime_min": mdata["downtime_min"],
+            "oee_pct": m_oee["oee_pct"],
+            "availability_pct": m_oee["availability_pct"],
+            "performance_pct": m_oee["performance_pct"],
+            "quality_pct": m_oee["quality_pct"],
             "status": status
         })
     
@@ -200,13 +323,18 @@ def aggregate_production_metrics(records: List[Dict[str, Any]]) -> Dict[str, Any
         "total_good_qty": round(total_good, 2) if total_good > 0 else (round(total_actual - total_scrap, 2) if has_actual and has_scrap else None),
         "overall_attainment_pct": overall_attainment,
         "overall_scrap_pct": overall_scrap_pct,
+        "overall_oee_pct": overall_oee_res["oee_pct"],
+        "overall_availability_pct": overall_oee_res["availability_pct"],
+        "overall_performance_pct": overall_oee_res["performance_pct"],
+        "overall_quality_pct": overall_oee_res["quality_pct"],
         "deviation_qty": att_diff_qty,
         "deviation_pct": att_diff_pct,
         "planned_runtime_min": total_planned_runtime if total_planned_runtime > 0 else None,
         "actual_runtime_min": total_actual_runtime if total_actual_runtime > 0 else None,
         "machines": sorted(machines_summary, key=lambda x: (x["attainment_pct"] is None, x["attainment_pct"] or 0)),
         "shifts": sorted(shifts_summary, key=lambda x: x["shift"]),
-        "top_scrap_products": products_scrap_sorted[:5]
+        "top_scrap_products": products_scrap_sorted[:5],
+        "recipe_variances": recipe_variances
     }
 
 

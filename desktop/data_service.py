@@ -98,17 +98,20 @@ class DataService:
     @staticmethod
     def get_machine_attainments(target_date: date) -> List[Dict[str, Any]]:
         """
-        Görseldeki 'Skills Earned' kartına karşılık gelen
-        makine/hat gerçekleşme ilerleme çubukları verisi.
+        Makine/hat gerçekleşme ilerleme çubukları ve OEE verisi.
         """
         db = SessionLocal()
         try:
+            from backend.app.analytics.kpi_engine import calculate_oee
             records = db.query(
                 ProductionRecord.machine_code,
-                ProductionRecord.product_name,
+                func.max(ProductionRecord.product_name).label("product_name"),
                 func.sum(ProductionRecord.planned_qty).label("total_planned"),
                 func.sum(ProductionRecord.actual_qty).label("total_actual"),
-                func.sum(ProductionRecord.scrap_qty).label("total_scrap")
+                func.sum(ProductionRecord.good_qty).label("total_good"),
+                func.sum(ProductionRecord.scrap_qty).label("total_scrap"),
+                func.sum(ProductionRecord.planned_runtime_min).label("total_planned_runtime"),
+                func.sum(ProductionRecord.actual_runtime_min).label("total_actual_runtime")
             ).filter(
                 ProductionRecord.record_date == target_date
             ).group_by(
@@ -122,8 +125,26 @@ class DataService:
                 planned = float(r.total_planned or 0)
                 actual = float(r.total_actual or 0)
                 scrap = float(r.total_scrap or 0)
+                good = float(r.total_good or (actual - scrap))
+                prt = float(r.total_planned_runtime or 0)
+                art = float(r.total_actual_runtime or 0)
                 pct = round((actual / planned * 100), 1) if planned > 0 else 0.0
-                
+
+                # İlgili makinenin o günkü duruş süresi
+                m_dt = db.query(func.sum(DowntimeRecord.duration_min)).filter(
+                    DowntimeRecord.machine_code == r.machine_code,
+                    DowntimeRecord.record_date == target_date
+                ).scalar() or 0.0
+
+                oee_dict = calculate_oee(
+                    prt if prt > 0 else None,
+                    float(m_dt),
+                    planned if planned > 0 else None,
+                    actual,
+                    good,
+                    scrap
+                )
+
                 # Seviye ve renk durumu
                 if pct >= 90:
                     status = "normal"
@@ -137,8 +158,13 @@ class DataService:
                     "product_name": r.product_name or "Standart İmalat",
                     "planned_qty": int(planned),
                     "actual_qty": int(actual),
+                    "good_qty": int(good),
                     "scrap_qty": int(scrap),
+                    "downtime_min": round(float(m_dt), 1),
                     "attainment_pct": pct,
+                    "oee_pct": oee_dict["oee_pct"],
+                    "availability_pct": oee_dict["availability_pct"],
+                    "quality_pct": oee_dict["quality_pct"],
                     "status": status,
                     "level_str": f"%{pct:.1f}"
                 })
@@ -146,11 +172,11 @@ class DataService:
             # Eğer seçili tarihte kayıt yoksa örnek veri üret
             if not items:
                 items = [
-                    {"machine_code": "ENJ-01", "product_name": "Kablo Klipsi", "planned_qty": 5000, "actual_qty": 4880, "attainment_pct": 97.6, "status": "normal", "level_str": "%97.6"},
-                    {"machine_code": "ENJ-02", "product_name": "Sigorta Kutusu", "planned_qty": 3600, "actual_qty": 2750, "attainment_pct": 76.4, "status": "critical", "level_str": "%76.4"},
-                    {"machine_code": "CNC-01", "product_name": "Hidrolik Valf", "planned_qty": 1200, "actual_qty": 1100, "attainment_pct": 91.7, "status": "normal", "level_str": "%91.7"},
-                    {"machine_code": "CNC-02", "product_name": "Pirinç Rekor", "planned_qty": 2400, "actual_qty": 2340, "attainment_pct": 97.5, "status": "normal", "level_str": "%97.5"},
-                    {"machine_code": "PRS-01", "product_name": "Metal Braket L", "planned_qty": 7000, "actual_qty": 5900, "attainment_pct": 84.3, "status": "warning", "level_str": "%84.3"},
+                    {"machine_code": "ENJ-01", "product_name": "Kablo Klipsi", "planned_qty": 5000, "actual_qty": 4880, "good_qty": 4800, "scrap_qty": 80, "attainment_pct": 97.6, "oee_pct": 89.2, "status": "normal", "level_str": "%97.6"},
+                    {"machine_code": "ENJ-02", "product_name": "Sigorta Kutusu", "planned_qty": 3600, "actual_qty": 2750, "good_qty": 2680, "scrap_qty": 70, "attainment_pct": 76.4, "oee_pct": 68.5, "status": "critical", "level_str": "%76.4"},
+                    {"machine_code": "CNC-01", "product_name": "Hidrolik Valf", "planned_qty": 1200, "actual_qty": 1100, "good_qty": 1080, "scrap_qty": 20, "attainment_pct": 91.7, "oee_pct": 84.6, "status": "normal", "level_str": "%91.7"},
+                    {"machine_code": "CNC-02", "product_name": "Pirinç Rekor", "planned_qty": 2400, "actual_qty": 2340, "good_qty": 2300, "scrap_qty": 40, "attainment_pct": 97.5, "oee_pct": 91.0, "status": "normal", "level_str": "%97.5"},
+                    {"machine_code": "PRS-01", "product_name": "Metal Braket L", "planned_qty": 7000, "actual_qty": 5900, "good_qty": 5750, "scrap_qty": 150, "attainment_pct": 84.3, "oee_pct": 77.8, "status": "warning", "level_str": "%84.3"},
                 ]
             return items
         finally:

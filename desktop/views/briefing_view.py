@@ -224,9 +224,21 @@ class BriefingView(QWidget):
 
         try:
             rep = DataService.get_manufacturing_briefing(self.current_date)
-            summary_txt = getattr(rep, "summary_text", None) or (rep.get("summary_text") if isinstance(rep, dict) else "")
-            ai_comm = getattr(rep, "ai_commentary", None) or (rep.get("ai_commentary") if isinstance(rep, dict) else "")
-            priorities = getattr(rep, "priorities", None) or (rep.get("priorities", []) if isinstance(rep, dict) else [])
+            summary_txt = (
+                getattr(rep, "executive_summary", None)
+                or getattr(rep, "summary_text", None)
+                or (rep.get("executive_summary") if isinstance(rep, dict) else (rep.get("summary_text") if isinstance(rep, dict) else ""))
+            )
+            ai_comm = (
+                getattr(rep, "ai_narrative", None)
+                or getattr(rep, "ai_commentary", None)
+                or (rep.get("ai_narrative") if isinstance(rep, dict) else (rep.get("ai_commentary") if isinstance(rep, dict) else ""))
+            )
+            priorities = (
+                getattr(rep, "priorities", None)
+                or getattr(rep, "actions", None)
+                or (rep.get("priorities", []) if isinstance(rep, dict) else (rep.get("actions", []) if isinstance(rep, dict) else []))
+            )
 
             if summary_txt:
                 self.summary_text.setText(summary_txt.replace("\n", "<br/>"))
@@ -251,12 +263,28 @@ class BriefingView(QWidget):
             for act in priorities:
                 row = QHBoxLayout()
                 row.setSpacing(10)
-                p_badge = QLabel("⚠️ ÖNCELİK")
-                p_badge.setStyleSheet("background: rgba(245, 158, 11, 0.2); color: #fbbf24; font-weight: 800; font-size: 11px; padding: 4px 8px; border-radius: 6px;")
-                desc = getattr(act, "action", None) or (act.get("action") if isinstance(act, dict) else str(act))
-                d_lbl = QLabel(desc)
+
+                prio = getattr(act, "priority", None) or (act.get("priority", "P2_HIGH") if isinstance(act, dict) else "P2_HIGH")
+                role = getattr(act, "assigned_role", None) or (act.get("assigned_role", "Yönetim") if isinstance(act, dict) else "Yönetim")
+                title = getattr(act, "title", None) or (act.get("title", "Aksiyon") if isinstance(act, dict) else "Aksiyon")
+                desc = getattr(act, "description", None) or getattr(act, "action", None) or (act.get("description") if isinstance(act, dict) else (act.get("action") if isinstance(act, dict) else str(act)))
+
+                p_badge_txt = "🚨 P1 ACİL" if "P1" in prio else ("⚠️ P2 YÜKSEK" if "P2" in prio else "ℹ️ P3 BİLGİ")
+                p_color = "#f87171" if "P1" in prio else ("#fbbf24" if "P2" in prio else "#38bdf8")
+                p_bg = "rgba(239, 68, 68, 0.2)" if "P1" in prio else ("rgba(245, 158, 11, 0.2)" if "P2" in prio else "rgba(56, 189, 248, 0.2)")
+
+                p_badge = QLabel(p_badge_txt)
+                p_badge.setStyleSheet(f"background: {p_bg}; color: {p_color}; font-weight: 800; font-size: 11px; padding: 4px 8px; border-radius: 6px;")
+
+                r_badge = QLabel(f"[{role}]")
+                r_badge.setStyleSheet("font-weight: 700; color: #ffffff; font-size: 12px;")
+
+                d_lbl = QLabel(f"<b>{title}:</b> {desc}")
+                d_lbl.setWordWrap(True)
                 d_lbl.setStyleSheet("color: #cbd5e1; font-size: 12px;")
+
                 row.addWidget(p_badge)
+                row.addWidget(r_badge)
                 row.addWidget(d_lbl)
                 row.addStretch()
                 self.priorities_box.addLayout(row)

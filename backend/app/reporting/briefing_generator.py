@@ -6,7 +6,8 @@ from backend.app.analytics.kpi_engine import (
     aggregate_production_metrics,
     aggregate_downtime_metrics,
     aggregate_order_metrics,
-    evaluate_data_quality
+    evaluate_data_quality,
+    calculate_oee
 )
 from backend.app.analytics.rules_engine import evaluate_deviations_and_actions
 from backend.app.models.production import Tenant, ProductionRecord, DowntimeRecord, OrderRecord
@@ -30,6 +31,22 @@ def generate_morning_briefing(
     # 1. Analitik Hesaplamalar
     prod_summary = aggregate_production_metrics(production_records)
     downtime_summary = aggregate_downtime_metrics(downtime_records, prod_summary.get("planned_runtime_min"))
+
+    # OEE Hesaplaması (Duruş ve üretim verilerinin konsolidasyonu)
+    if prod_summary.get("overall_oee_pct") is None and prod_summary.get("planned_runtime_min"):
+        oee_res = calculate_oee(
+            prod_summary.get("planned_runtime_min"),
+            downtime_summary.get("total_downtime_min"),
+            prod_summary.get("total_planned_qty"),
+            prod_summary.get("total_actual_qty"),
+            prod_summary.get("total_good_qty"),
+            prod_summary.get("total_scrap_qty")
+        )
+        prod_summary["overall_oee_pct"] = oee_res["oee_pct"]
+        prod_summary["overall_availability_pct"] = oee_res["availability_pct"]
+        prod_summary["overall_performance_pct"] = oee_res["performance_pct"]
+        prod_summary["overall_quality_pct"] = oee_res["quality_pct"]
+
     order_summary = aggregate_order_metrics(order_records, reference_date=report_date)
     data_quality = evaluate_data_quality(production_records, downtime_records, order_records)
     
@@ -76,7 +93,17 @@ def generate_morning_briefing(
     else:
         bullet_points.append("✅ Dün kayda geçen herhangi bir makine duruşu bulunmuyor.")
 
-    # Madde 4: Sipariş Riskleri
+    # Madde 4: OEE ve Ekipman Verimliliği
+    oee_pct = prod_summary.get("overall_oee_pct")
+    if oee_pct is not None:
+        if oee_pct >= 85.0:
+            bullet_points.append(f"🌟 Dünya Standardında OEE: Genel Ekipman Etkinliği %{oee_pct:.1f} ile mükemmel seviyede.")
+        elif oee_pct >= 70.0:
+            bullet_points.append(f"⚙️ OEE Göstergesi: Genel Ekipman Etkinliği %{oee_pct:.1f} (Dünya standardı hedefi: %85).")
+        else:
+            bullet_points.append(f"🚨 Düşük OEE Uyarısı: Genel Ekipman Etkinliği %{oee_pct:.1f} seviyesinde kaldı (Darboğaz mevcuttur).")
+
+    # Madde 5: Sipariş Riskleri
     late_orders = order_summary.get("late_orders", [])
     due_today = order_summary.get("due_today_orders", [])
     if late_orders:
@@ -86,7 +113,7 @@ def generate_morning_briefing(
     else:
         bullet_points.append("✅ Teslim tarihi geçmiş veya acil risk taşıyan sipariş bulunmuyor.")
 
-    # Madde 5: Genel Durum ve Öncelik Sayısı
+    # Madde 6: Genel Durum ve Öncelik Sayısı
     crit_count = sum(1 for a in alerts if a["severity"] == "CRITICAL")
     if crit_count > 0:
         bullet_points.append(f"⚡ Bugün fabrika yönetiminin derhal müdahale etmesi gereken {crit_count} kritik sapma ve {len(priorities)} öncelikli aksiyon belirlendi.")
@@ -120,6 +147,17 @@ def generate_morning_briefing(
             "data_adequacy": "FULL" if prod_summary.get("overall_scrap_pct") is not None else "INSUFFICIENT"
         },
         {
+            "metric_key": "overall_oee_pct",
+            "metric_name": "Genel Ekipman Etkinliği (OEE)",
+            "category": "EFFICIENCY",
+            "metric_value": prod_summary.get("overall_oee_pct"),
+            "target_value": 85.0,
+            "deviation_value": round((prod_summary.get("overall_oee_pct") or 0) - 85.0, 2) if prod_summary.get("overall_oee_pct") is not None else None,
+            "unit": "%",
+            "formula_repr": "(Kullanılabilirlik x Performans x Kalite)",
+            "data_adequacy": "FULL" if prod_summary.get("overall_oee_pct") is not None else "PARTIAL"
+        },
+        {
             "metric_key": "total_downtime_min",
             "metric_name": "Toplam Duruş Süresi",
             "category": "DOWNTIME",
@@ -151,11 +189,13 @@ def generate_morning_briefing(
         "ai_narrative": ai_narrative,
         "overall_attainment_pct": prod_summary.get("overall_attainment_pct"),
         "overall_scrap_pct": prod_summary.get("overall_scrap_pct"),
+        "overall_oee_pct": prod_summary.get("overall_oee_pct"),
         "overall_downtime_pct": downtime_summary.get("downtime_rate_pct"),
         "total_planned_qty": prod_summary.get("total_planned_qty"),
         "total_actual_qty": prod_summary.get("total_actual_qty"),
         "total_scrap_qty": prod_summary.get("total_scrap_qty"),
         "total_downtime_min": downtime_summary.get("total_downtime_min"),
+        "recipe_variances": prod_summary.get("recipe_variances", []),
         "critical_alerts_count": sum(1 for a in alerts if a["severity"] == "CRITICAL"),
         "warning_alerts_count": sum(1 for a in alerts if a["severity"] == "WARNING"),
         "open_actions_count": len(priorities),

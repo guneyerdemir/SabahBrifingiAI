@@ -46,6 +46,7 @@ class DailyBriefingReportDto(BaseModel):
     # Temel Metrikler
     overall_attainment_pct: Optional[float] = None
     overall_scrap_pct: Optional[float] = None
+    overall_oee_pct: Optional[float] = None
     overall_downtime_pct: Optional[float] = None
     total_planned_qty: Optional[float] = None
     total_actual_qty: Optional[float] = None

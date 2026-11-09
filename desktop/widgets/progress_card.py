@@ -55,12 +55,21 @@ class MachineProgressCard(QFrame):
             row.setSpacing(5)
 
             top_row = QHBoxLayout()
-            name_lbl = QLabel(f"<b style='color:#ffffff;font-size:13px;'>{m['machine_code']}</b>  <span style='color:#94a3b8;font-size:11px;'>({m['product_name']})</span>")
+            p_qty = m.get("planned_qty", 0)
+            a_qty = m.get("actual_qty", 0)
+            name_lbl = QLabel(
+                f"<b style='color:#ffffff;font-size:13px;'>{m['machine_code']}</b> "
+                f"<span style='color:#94a3b8;font-size:11px;'>({m.get('product_name', 'Mamul')})</span> "
+                f"<span style='color:#64748b;font-size:10px;'>({a_qty:,} / {p_qty:,} Adet)</span>".replace(",", ".")
+            )
             name_lbl.setTextFormat(Qt.RichText)
 
             pct = m["attainment_pct"]
+            oee = m.get("oee_pct")
+            oee_txt = f" <span style='font-size:10px; color:#94a3b8; font-weight:600;'>| OEE: %{oee:.1f}</span>" if oee is not None else ""
+
             val_color = "#34d399" if pct >= 90 else ("#fbbf24" if pct >= 80 else "#f87171")
-            val_lbl = QLabel(f"<b>%{pct:.1f}</b>")
+            val_lbl = QLabel(f"<b>%{pct:.1f}</b>{oee_txt}")
             val_lbl.setTextFormat(Qt.RichText)
             val_lbl.setStyleSheet(f"font-size: 13px; font-weight: 800; color: {val_color};")
 
