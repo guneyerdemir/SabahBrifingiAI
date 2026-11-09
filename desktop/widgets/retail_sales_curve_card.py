@@ -69,7 +69,7 @@ class RetailSalesCurveCard(QFrame):
         metric_box.setAlignment(Qt.AlignVCenter)
         metric_box.setSpacing(6)
 
-        self.number_lbl = QLabel("₺ 70.000")
+        self.number_lbl = QLabel("70.000,00 TL")
         self.number_lbl.setStyleSheet(f"font-size: 30px; font-weight: 900; color: {AMBER_BRIGHT}; letter-spacing: 0.5px;")
 
         self.desc_lbl = QLabel(
@@ -83,10 +83,10 @@ class RetailSalesCurveCard(QFrame):
         badges_layout = QHBoxLayout()
         badges_layout.setSpacing(8)
 
-        self.badge_tickets = QLabel("🧾 218 Fiş")
+        self.badge_tickets = QLabel("🧾 218 Satış Belgesi")
         self.badge_tickets.setStyleSheet("background: rgba(16, 185, 129, 0.2); color: #34d399; font-size: 11px; font-weight: 800; padding: 5px 10px; border-radius: 6px; border: 1px solid rgba(16, 185, 129, 0.3);")
 
-        self.badge_basket = QLabel("🧺 Ort. Sepet: ₺ 321")
+        self.badge_basket = QLabel("🧺 Ort. İşlem: 321,00 TL")
         self.badge_basket.setStyleSheet("background: rgba(56, 189, 248, 0.2); color: #38bdf8; font-size: 11px; font-weight: 800; padding: 5px 10px; border-radius: 6px; border: 1px solid rgba(56, 189, 248, 0.3);")
 
         badges_layout.addWidget(self.badge_tickets)
@@ -112,31 +112,31 @@ class RetailSalesCurveCard(QFrame):
         self.axis_y = QValueAxis()
         self.axis_y.setLabelsColor(QColor("#94a3b8"))
         self.axis_y.setGridLinePen(grid_pen)
-        self.axis_y.setLabelFormat("₺ %d")
+        self.axis_y.setLabelFormat("%.0f TL")
         self.axis_y.setLabelsFont(QFont("Segoe UI", 8))
 
         self.chart.addAxis(self.axis_x, Qt.AlignBottom)
         self.chart.addAxis(self.axis_y, Qt.AlignLeft)
 
-    def update_data(self, trend_slots: List[Dict[str, Any]], total_turnover_str: str = "₺ 70.000", total_tickets: int = 218, avg_basket_str: str = "₺ 321"):
+    def update_data(self, trend_slots: List[Dict[str, Any]], total_turnover_str: str = "70.000,00 TL", total_tickets: int = 218, avg_basket_str: str = "321,00 TL"):
         self.chart.removeAllSeries()
         self.number_lbl.setText(total_turnover_str)
-        self.badge_tickets.setText(f"🧾 {total_tickets} Fiş")
-        self.badge_basket.setText(f"🧺 Ort. Sepet: {avg_basket_str}")
+        self.badge_tickets.setText(f"🧾 {total_tickets} Satış Belgesi")
+        self.badge_basket.setText(f"🧺 Ort. İşlem: {avg_basket_str}")
 
         if not trend_slots:
             return
 
         # 1. Kümülatif Ciro Eğrisi (Elektrik Camgöbeği)
         series_turnover = QSplineSeries()
-        series_turnover.setName("Kümülatif Ciro (₺)")
+        series_turnover.setName("Kümülatif Ciro (TL)")
         pen1 = QPen(QColor(COLOR_CYAN))
         pen1.setWidth(3)
         series_turnover.setPen(pen1)
 
-        # 2. Fiş Yoğunluk Eğrisi (Zümrüt Yeşil - Scaled)
+        # 2. İşlem Yoğunluk Eğrisi (Zümrüt Yeşil - Scaled)
         series_tickets = QSplineSeries()
-        series_tickets.setName("Fiş Hacmi")
+        series_tickets.setName("İşlem Hacmi")
         pen2 = QPen(QColor(COLOR_GREEN))
         pen2.setWidth(2)
         pen2.setStyle(Qt.DashLine)

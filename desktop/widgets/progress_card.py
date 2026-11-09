@@ -116,7 +116,7 @@ class TotalOutputCard(QFrame):
         header.addWidget(dots)
         layout.addLayout(header)
 
-        self.value_lbl = QLabel("₺ 653.345")
+        self.value_lbl = QLabel("653.345 TL")
         self.value_lbl.setStyleSheet("font-size: 24px; font-weight: 900; color: #fbbf24; letter-spacing: 0.5px;")
         self.value_lbl.setAlignment(Qt.AlignCenter)
         layout.addWidget(self.value_lbl)

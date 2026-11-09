@@ -77,7 +77,7 @@ class ModuleSelectDialog(QDialog):
             subtitle="Çok Şubeli Gıda & Şarküteri",
             badge="Gurme Şarküteri A.Ş.",
             items=[
-                "• Çok şubeli ciro, fiş ve sepet büyüklüğü",
+                "• Çok şubeli ciro, işlem hacmi ve ortalama işlem tutarı",
                 "• Satış brüt kârı ve doğrudan tezgâh firesi",
                 "• Yaklaşan SKT risk radarı & FEFO maliyet",
                 "• Kesim firesi kapitalizasyonu & transfer"

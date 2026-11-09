@@ -56,7 +56,7 @@ class RetailSpoilageCard(QFrame):
         total_row = QHBoxLayout()
         total_row.setContentsMargins(0, 0, 0, 0)
 
-        self.val_total = QLabel("₺ 0,00")
+        self.val_total = QLabel("0,00 TL")
         self.val_total.setStyleSheet(f"font-size: 18px; font-weight: 900; color: {TEXT_BRIGHT};")
 
         desc_lbl = QLabel("Toplam Tezgâh & Bozulma Kaybı")
@@ -82,7 +82,7 @@ class RetailSpoilageCard(QFrame):
         overall_pct = spoilage_data.get("overall_spoilage_rate", 0.0)
         branches = spoilage_data.get("branches", [])
 
-        self.val_total.setText(f"₺ {total_tl:,.2f}".replace(",", "X").replace(".", ",").replace("X", "."))
+        self.val_total.setText(f"{total_tl:,.2f} TL".replace(",", "X").replace(".", ",").replace("X", "."))
         self.lbl_rate.setText(f"Fire Oranı: %{overall_pct:.2f}".replace(".", ","))
 
         # Şube listesini temizle
@@ -109,7 +109,7 @@ class RetailSpoilageCard(QFrame):
             name_lbl = QLabel(b_name)
             name_lbl.setStyleSheet(f"font-size: 11px; font-weight: 700; color: {TEXT_BRIGHT};")
 
-            stats_lbl = QLabel(f"₺{b_tl:,.2f}  |  <b>%{b_rate:.2f}</b>".replace(",", "X").replace(".", ",").replace("X", "."))
+            stats_lbl = QLabel(f"{b_tl:,.2f} TL  |  <b>%{b_rate:.2f}</b>".replace(",", "X").replace(".", ",").replace("X", "."))
             stats_lbl.setStyleSheet(f"font-size: 11px; color: {COLOR_RED};")
 
             info_row.addWidget(name_lbl)

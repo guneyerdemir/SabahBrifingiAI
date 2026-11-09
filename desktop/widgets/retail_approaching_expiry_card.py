@@ -77,7 +77,8 @@ class RetailApproachingExpiryCard(QFrame):
             return
 
         total_risk_val = sum((item.get("risk_tl", 0.0) for item in expiring_items), 0.0)
-        self.lbl_risk_summary.setText(f"{len(expiring_items)} Parti Riskte (₺{total_risk_val:,.0f})".replace(",", "."))
+        risk_str = f"{total_risk_val:,.2f} TL".replace(",", "X").replace(".", ",").replace("X", ".")
+        self.lbl_risk_summary.setText(f"{len(expiring_items)} Parti Riskte ({risk_str})")
         self.lbl_risk_summary.setStyleSheet(f"color: {COLOR_RED}; font-weight: 700;")
 
         # Maksimum 3-4 tanesini ekrana sığacak şekilde göster (kaydırma gerektirmemesi için)

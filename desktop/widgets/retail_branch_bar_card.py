@@ -72,7 +72,7 @@ class RetailBranchBarCard(QFrame):
         self.axis_y = QValueAxis()
         self.axis_y.setLabelsColor(QColor("#94a3b8"))
         self.axis_y.setGridLinePen(grid_pen)
-        self.axis_y.setLabelFormat("₺ %d")
+        self.axis_y.setLabelFormat("%.0f TL")
         self.axis_y.setLabelsFont(QFont("Segoe UI", 8))
 
         self.chart.addAxis(self.axis_x, Qt.AlignBottom)
@@ -89,12 +89,12 @@ class RetailBranchBarCard(QFrame):
         self.axis_x.append(categories)
 
         # 1. Ciro Seti (Cyan #38bdf8)
-        turnover_set = QBarSet("Net Ciro (₺)")
+        turnover_set = QBarSet("Net Ciro (TL)")
         turnover_set.setColor(QColor(COLOR_CYAN))
         turnover_set.setBorderColor(QColor(COLOR_CYAN))
 
         # 2. Zayiat/Fire Seti (Neon Kırmızı #ef4444)
-        spoilage_set = QBarSet("Zayiat & Fire (₺)")
+        spoilage_set = QBarSet("Zayiat & Fire (TL)")
         spoilage_set.setColor(QColor(COLOR_RED))
         spoilage_set.setBorderColor(QColor(COLOR_RED))
 

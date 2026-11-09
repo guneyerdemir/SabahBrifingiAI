@@ -141,15 +141,15 @@ class BriefingView(QWidget):
                 skt_alerts = briefing.get("skt_alerts", [])
                 actions = briefing.get("prioritized_actions", [])
 
-                gross_tl = f"₺ {cs.get('gross_turnover', 0):,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
-                sales_profit_tl = f"₺ {cs.get('sales_gross_profit', 0):,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
-                spoilage_tl = f"₺ {cs.get('direct_spoilage_cost', 0):,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
-                op_profit_tl = f"₺ {cs.get('operational_gross_profit', 0):,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
-                prep_loss_tl = f"₺ {cs.get('prep_loss_capitalized_cost', 0):,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+                gross_tl = f"{cs.get('gross_turnover', 0):,.2f} TL".replace(",", "X").replace(".", ",").replace("X", ".")
+                sales_profit_tl = f"{cs.get('sales_gross_profit', 0):,.2f} TL".replace(",", "X").replace(".", ",").replace("X", ".")
+                spoilage_tl = f"{cs.get('direct_spoilage_cost', 0):,.2f} TL".replace(",", "X").replace(".", ",").replace("X", ".")
+                op_profit_tl = f"{cs.get('operational_gross_profit', 0):,.2f} TL".replace(",", "X").replace(".", ",").replace("X", ".")
+                prep_loss_tl = f"{cs.get('prep_loss_capitalized_cost', 0):,.2f} TL".replace(",", "X").replace(".", ",").replace("X", ".")
 
                 summary_html = (
                     f"• <b>Toplam Ciro (Brüt):</b> <b style='color:#ffffff;'>{gross_tl}</b> "
-                    f"(Fiş: {cs.get('receipt_count', 0):,} adet | Ort. Sepet: ₺{cs.get('average_basket_size', 0):,.2f})<br>"
+                    f"(İşlem Kaydı: {cs.get('receipt_count', 0):,} adet | Ort. İşlem Tutarı: {cs.get('average_basket_size', 0):,.2f} TL)<br>"
                     f"• <b>Satış Brüt Kârı (FEFO SMM Sonrası):</b> <b style='color:#34d399;'>{sales_profit_tl}</b> "
                     f"(Brüt Marj: <b style='color:#34d399;'>%{cs.get('sales_gross_margin_pct', 0)}</b>)<br>"
                     f"• <b>Doğrudan Fire & Zayiat Kaybı:</b> <b style='color:#f87171;'>{spoilage_tl}</b> "

@@ -41,7 +41,7 @@ class RetailTurnoverPieCard(QFrame):
         # Sol Taraf: Ciro KPI Metrikleri
         # ---------------------------------------------------------------------
         kpi_widget = QWidget()
-        kpi_widget.setFixedWidth(160)
+        kpi_widget.setFixedWidth(185)
         kpi_layout = QVBoxLayout(kpi_widget)
         kpi_layout.setContentsMargins(0, 0, 0, 0)
         kpi_layout.setSpacing(4)
@@ -49,13 +49,13 @@ class RetailTurnoverPieCard(QFrame):
         t_lbl = QLabel("💰 TOPLAM CİRO")
         t_lbl.setStyleSheet(f"font-size: 11px; font-weight: 800; color: {COLOR_CYAN}; letter-spacing: 0.5px;")
 
-        self.val_turnover = QLabel("₺ 0,00")
-        self.val_turnover.setStyleSheet(f"font-size: 20px; font-weight: 900; color: {TEXT_BRIGHT};")
+        self.val_turnover = QLabel("0,00 TL")
+        self.val_turnover.setStyleSheet(f"font-size: 19px; font-weight: 900; color: {TEXT_BRIGHT};")
 
-        self.lbl_receipts = QLabel("0 Fiş")
+        self.lbl_receipts = QLabel("0 İşlem Kaydı")
         self.lbl_receipts.setStyleSheet(f"font-size: 11px; font-weight: 600; color: {TEXT_MUTED};")
 
-        self.lbl_basket = QLabel("Ort. Sepet: ₺ 0,00")
+        self.lbl_basket = QLabel("Ort. İşlem: 0,00 TL")
         self.lbl_basket.setStyleSheet(f"font-size: 11px; font-weight: 600; color: #a78bfa;")
 
         kpi_layout.addWidget(t_lbl)
@@ -99,9 +99,11 @@ class RetailTurnoverPieCard(QFrame):
         main_layout.addWidget(self.chart_view, 1)
 
     def update_data(self, gross_turnover: float, receipt_count: int, avg_basket: float, pie_data: List[Dict[str, Any]]):
-        self.val_turnover.setText(f"₺ {gross_turnover:,.2f}".replace(",", "X").replace(".", ",").replace("X", "."))
-        self.lbl_receipts.setText(f"🧾 {receipt_count:,} İşlem / Fiş".replace(",", "."))
-        self.lbl_basket.setText(f"🛍️ Ort. Sepet: ₺ {avg_basket:,.2f}".replace(",", "X").replace(".", ",").replace("X", "."))
+        gross_str = f"{gross_turnover:,.2f} TL".replace(",", "X").replace(".", ",").replace("X", ".")
+        basket_str = f"{avg_basket:,.2f} TL".replace(",", "X").replace(".", ",").replace("X", ".")
+        self.val_turnover.setText(gross_str)
+        self.lbl_receipts.setText(f"📄 {receipt_count:,} Satış Belgesi".replace(",", "."))
+        self.lbl_basket.setText(f"📊 Ort. İşlem: {basket_str}")
 
         self.series.clear()
         colors = [COLOR_CYAN, COLOR_GREEN, AMBER_BRIGHT, "#ec4899", "#8b5cf6"]

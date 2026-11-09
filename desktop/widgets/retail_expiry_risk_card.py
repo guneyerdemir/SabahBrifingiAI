@@ -69,10 +69,10 @@ class RetailExpiryRiskCard(QFrame):
         self.badges_layout.setSpacing(6)
         self.badges_layout.setAlignment(Qt.AlignVCenter)
 
-        self.crit_lbl = QLabel("🔴 Kritik (<3 Gün): 0 Parti (₺ 0)")
+        self.crit_lbl = QLabel("🔴 Kritik (<3 Gün): 0 Parti (0 TL)")
         self.crit_lbl.setStyleSheet(f"font-size: 11px; font-weight: 700; color: {COLOR_RED};")
 
-        self.warn_lbl = QLabel("🟡 İndirim (3-7 Gün): 0 Parti (₺ 0)")
+        self.warn_lbl = QLabel("🟡 İndirim (3-7 Gün): 0 Parti (0 TL)")
         self.warn_lbl.setStyleSheet(f"font-size: 11px; font-weight: 700; color: {AMBER_BRIGHT};")
 
         self.safe_lbl = QLabel("🟢 Güvenli (>7 Gün): 0 Parti")
@@ -118,8 +118,8 @@ class RetailExpiryRiskCard(QFrame):
             crit = cats[0]
             warn = cats[1]
             safe = cats[2]
-            self.crit_lbl.setText(f"🔴 Kritik (<3 Gün): {crit['count']} Parti (₺ {crit['risk_tl']:,.0f})")
-            self.warn_lbl.setText(f"🟡 İndirim (3-7 Gün): {warn['count']} Parti (₺ {warn['risk_tl']:,.0f})")
+            self.crit_lbl.setText(f"🔴 Kritik (<3 Gün): {crit['count']} Parti ({crit['risk_tl']:,.0f} TL)".replace(",", "."))
+            self.warn_lbl.setText(f"🟡 İndirim (3-7 Gün): {warn['count']} Parti ({warn['risk_tl']:,.0f} TL)".replace(",", "."))
             self.safe_lbl.setText(f"🟢 Güvenli (>7 Gün): {safe['count']} Parti")
 
         # Acil parti listesini temizle ve yeniden oluştur
@@ -146,7 +146,7 @@ class RetailExpiryRiskCard(QFrame):
             name_lbl = QLabel(f"• {u['product_name']}")
             name_lbl.setStyleSheet(f"font-size: 11px; font-weight: 700; color: {TEXT_BRIGHT};")
 
-            risk_lbl = QLabel(f"{u['quantity']:.1f} {u['unit']} | ₺ {u['risk_tl']:,.1f}")
+            risk_lbl = QLabel(f"{u['quantity']:.1f} {u['unit']} | {u['risk_tl']:,.1f} TL".replace(",", "X").replace(".", ",").replace("X", "."))
             risk_lbl.setStyleSheet(f"font-size: 10px; color: {TEXT_MUTED};")
 
             tag = QLabel(days_text)

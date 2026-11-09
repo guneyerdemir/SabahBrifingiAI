@@ -148,7 +148,7 @@ def export_retail_briefing_to_pdf(
             Paragraph(f"<font color='#DC2626'><b>{spoilage:,.2f} TL (%{spoilage_rate:.1f})</b></font>", table_cell_bold),
         ],
         [
-            Paragraph("<b>Toplam Fiş Adedi</b>", table_cell_style),
+            Paragraph("<b>Satış Belgesi Sayısı</b>", table_cell_style),
             Paragraph(f"<b>{chain.get('receipt_count', 0):,}</b>", table_cell_bold),
             Paragraph("<b>2. Operasyonel Brüt Kâr</b>", table_cell_style),
             Paragraph(f"<font color='#2563EB'><b>{op_profit:,.2f} TL (%{op_margin:.1f})</b></font>", table_cell_bold),
@@ -171,7 +171,7 @@ def export_retail_briefing_to_pdf(
         story.append(Paragraph("ŞUBE PERFORMANS KARŞILAŞTIRMASI", h2_style))
         b_headers = [
             Paragraph("<b>Şube Adı</b>", table_cell_bold),
-            Paragraph("<b>Fiş</b>", table_cell_bold),
+            Paragraph("<b>İşlem</b>", table_cell_bold),
             Paragraph("<b>Ciro (TL)</b>", table_cell_bold),
             Paragraph("<b>Hedef %</b>", table_cell_bold),
             Paragraph("<b>Satış Kârı</b>", table_cell_bold),

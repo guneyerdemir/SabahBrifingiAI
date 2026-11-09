@@ -47,9 +47,9 @@ def generate_internal_retail_nlg(briefing: Dict[str, Any]) -> str:
 
     # Paragraf 1: Ciro ve Satış Hacmi
     p1 = (
-        f"{rep_date} tarihinde zincir genelinde toplam {receipts:,} adet fiş kesilmiş, "
+        f"{rep_date} tarihinde zincir genelinde toplam {receipts:,} adet satış belgesi / işlem kaydı işlenmiş, "
         f"KDV dahil {gross:,.2f} TL (KDV hariç net {net:,.2f} TL) ciro elde edilmiştir. "
-        f"Ortalama alışveriş sepeti {avg_basket:,.2f} TL olarak gerçekleşmiştir. "
+        f"Ortalama işlem tutarı {avg_basket:,.2f} TL olarak gerçekleşmiştir. "
         f"Satılan malın maliyeti düşüldüğünde Satış Brüt Kârı {sales_profit:,.2f} TL "
         f"(%{sales_margin:.2f} kâr marjı) seviyesindedir."
     )

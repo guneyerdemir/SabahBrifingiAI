@@ -150,9 +150,9 @@ class UploadDialog(QDialog):
                                 self, "Başarılı",
                                 f"Şarküteri Satışları İçe Aktarıldı!\n\n"
                                 f"Dosya: {parsed['file_name']}\n"
-                                f"Kaydedilen Fiş: {res['committed_receipts_count']}\n"
-                                f"Toplam Ciro: ₺ {parsed['total_net_turnover']:,.2f}\n"
-                                f"FEFO Tahsis Edilen SMM: ₺ {res['total_cogs']:,.2f}"
+                                f"Kaydedilen Satış Belgesi: {res['committed_receipts_count']}\n"
+                                f"Toplam Ciro: {parsed['total_net_turnover']:,.2f} TL\n"
+                                f"FEFO Tahsis Edilen SMM: {res['total_cogs']:,.2f} TL"
                             )
                             self.upload_success.emit()
                             self.accept()

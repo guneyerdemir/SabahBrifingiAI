@@ -97,10 +97,10 @@ class RetailBriefingView(QWidget):
         kpi_row = QHBoxLayout()
         kpi_row.setSpacing(12)
 
-        self.kpi_gross = self._create_kpi_card("💳 Toplam Zincir Ciro", "₺ 0,00", "0 Fiş | Ort. Sepet: ₺0", COLOR_CYAN)
-        self.kpi_sales_profit = self._create_kpi_card("📈 Satış Brüt Kârı (FEFO)", "₺ 0,00", "Brüt Marj: %0,0", "#34d399")
-        self.kpi_spoilage = self._create_kpi_card("🗑️ Tezgâh Firesi & Zayiat", "₺ 0,00", "Fire Oranı: %0,00", COLOR_RED)
-        self.kpi_op_profit = self._create_kpi_card("💎 Operasyonel Fiili Kâr", "₺ 0,00", "Operasyonel Marj: %0,0", AMBER_BRIGHT)
+        self.kpi_gross = self._create_kpi_card("💳 Toplam Zincir Ciro", "0,00 TL", "0 İşlem | Ort. İşlem: 0,00 TL", COLOR_CYAN)
+        self.kpi_sales_profit = self._create_kpi_card("📈 Satış Brüt Kârı (FEFO)", "0,00 TL", "Brüt Marj: %0,0", "#34d399")
+        self.kpi_spoilage = self._create_kpi_card("🗑️ Tezgâh Firesi & Zayiat", "0,00 TL", "Fire Oranı: %0,00", COLOR_RED)
+        self.kpi_op_profit = self._create_kpi_card("💎 Operasyonel Fiili Kâr", "0,00 TL", "Operasyonel Marj: %0,0", AMBER_BRIGHT)
 
         kpi_row.addWidget(self.kpi_gross)
         kpi_row.addWidget(self.kpi_sales_profit)
@@ -215,10 +215,10 @@ class RetailBriefingView(QWidget):
             op_profit = float(summary.get("operational_gross_profit", 0.0))
             op_margin = float(summary.get("operational_gross_margin_pct", 0.0))
 
-            self._update_kpi(self.kpi_gross, f"₺ {gross:,.2f}".replace(",", "X").replace(".", ",").replace("X", "."), f"{rcount} Fiş | Ort. Sepet: ₺{basket:,.2f}".replace(",", "X").replace(".", ",").replace("X", "."))
-            self._update_kpi(self.kpi_sales_profit, f"₺ {sales_profit:,.2f}".replace(",", "X").replace(".", ",").replace("X", "."), f"Brüt Kâr Marjı: %{sales_margin:.2f}".replace(".", ","))
-            self._update_kpi(self.kpi_spoilage, f"₺ {spoilage:,.2f}".replace(",", "X").replace(".", ",").replace("X", "."), f"Tezgâh Zayiat Oranı: %{spoilage_rate:.2f}".replace(".", ","))
-            self._update_kpi(self.kpi_op_profit, f"₺ {op_profit:,.2f}".replace(",", "X").replace(".", ",").replace("X", "."), f"Fiili Kâr Marjı: %{op_margin:.2f}".replace(".", ","))
+            self._update_kpi(self.kpi_gross, f"{gross:,.2f} TL".replace(",", "X").replace(".", ",").replace("X", "."), f"{rcount} Satış Belgesi | Ort. İşlem: {basket:,.2f} TL".replace(",", "X").replace(".", ",").replace("X", "."))
+            self._update_kpi(self.kpi_sales_profit, f"{sales_profit:,.2f} TL".replace(",", "X").replace(".", ",").replace("X", "."), f"Brüt Kâr Marjı: %{sales_margin:.2f}".replace(".", ","))
+            self._update_kpi(self.kpi_spoilage, f"{spoilage:,.2f} TL".replace(",", "X").replace(".", ",").replace("X", "."), f"Tezgâh Zayiat Oranı: %{spoilage_rate:.2f}".replace(".", ","))
+            self._update_kpi(self.kpi_op_profit, f"{op_profit:,.2f} TL".replace(",", "X").replace(".", ",").replace("X", "."), f"Fiili Kâr Marjı: %{op_margin:.2f}".replace(".", ","))
 
             # Şube Listesini Güncelle
             while self.branch_container.count():
@@ -239,11 +239,11 @@ class RetailBriefingView(QWidget):
                 b_t = float(b.get("target_turnover", 0.0))
                 b_pct = float(b.get("attainment_pct", 0.0))
 
-                b_stat = QLabel(f"Ciro: ₺{b_c:,.0f} / Hedef: ₺{b_t:,.0f}  |  <b>%{b_pct:.0f}</b>".replace(",", "."))
+                b_stat = QLabel(f"Ciro: {b_c:,.0f} TL / Hedef: {b_t:,.0f} TL  |  <b>%{b_pct:.0f}</b>".replace(",", "."))
                 b_stat.setStyleSheet(f"color: {COLOR_GREEN if b_pct >= 100 else AMBER_BRIGHT}; font-size: 11px;")
 
                 b_sp = float(b.get("direct_spoilage_cost", 0.0))
-                b_sp_lbl = QLabel(f"Fire: ₺{b_sp:,.2f}".replace(",", "X").replace(".", ",").replace("X", "."))
+                b_sp_lbl = QLabel(f"Fire: {b_sp:,.2f} TL".replace(",", "X").replace(".", ",").replace("X", "."))
                 b_sp_lbl.setStyleSheet(f"color: {COLOR_RED if b_sp > 0 else TEXT_MUTED}; font-size: 11px;")
 
                 r_l.addWidget(b_name)
