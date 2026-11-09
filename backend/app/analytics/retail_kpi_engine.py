@@ -68,23 +68,28 @@ def allocate_sales_item_fefo(
     product_id: str,
     required_qty: Decimal,
     sales_item_id: str,
-    event_uuid: Optional[str] = None
+    event_uuid: Optional[str] = None,
+    sales_date: Optional[date] = None
 ) -> Tuple[List[SalesItemBatchAllocation], Decimal, Decimal]:
     """
     Bir satış kalemi için şubedeki partilerden FEFO (İlk SKT'li İlk Çıkar) kuralına göre tahsis yapar.
+    Gıda güvenliği ve yasal uyum gereği SKT'si geçmiş partiler (expiration_date < sales_date)
+    kesinlikle satışa tahsis edilmez, karantinada tutulur.
     Döndürür: (tahsis_listesi, toplam_maliyet, karsilanamayan_adet)
     """
     req_qty = UnitConverter.to_decimal(required_qty)
     remaining_qty = req_qty
     total_cost = Decimal("0.00")
     allocations: List[SalesItemBatchAllocation] = []
+    effective_sales_date = sales_date or date.today()
 
-    # Aktif partileri SKT'ye göre (FEFO) sırala
+    # Aktif ve SKT'si dolmamış partileri SKT'ye göre (FEFO) sırala
     active_batches = db.query(ProductBatch).filter(
         ProductBatch.branch_id == branch_id,
         ProductBatch.product_id == product_id,
         ProductBatch.is_active == True,
-        ProductBatch.current_quantity > Decimal("0.000")
+        ProductBatch.current_quantity > Decimal("0.000"),
+        ProductBatch.expiration_date >= effective_sales_date
     ).order_by(ProductBatch.expiration_date.asc(), ProductBatch.received_date.asc()).all()
 
     for batch in active_batches:

@@ -98,39 +98,35 @@ def generate_retail_ai_narrative(
     provider: Optional[str] = None
 ) -> str:
     """Seçilen AI sağlayıcısına göre yönetici anlatım metni üretir."""
+    from backend.app.core.ai.router import ai_router
+
     prov = provider or settings.AI_PROVIDER
 
     if prov == "INTERNAL" or not settings.AI_ENABLED:
         return generate_internal_retail_nlg(briefing)
 
-    # OPENAI ve OLLAMA Entegrasyonu (Doğrulanmış Rakamlarla Prompt)
-    if prov == "OPENAI" and settings.OPENAI_API_KEY:
-        try:
-            prompt = (
-                "Sen perakende şarküteri zinciri genel müdür yardımcısısın. "
-                "Aşağıda Python tarafından kuruşu kuruşuna hesaplanmış doğrulanmış günlük şube brifingi verileri bulunmaktadır. "
-                "ASLA yeni sayı uydurma veya hesaplama yapma. Sadece bu rakamları kullanarak yönetim kurulu diliyle "
-                "özetleyici, çarpıcı ve aksiyon odaklı 3 paragraflık bir sabah değerlendirmesi yaz:\n"
-                f"{briefing['chain_summary']}\n"
-                f"Şubeler: {briefing['branches']}\n"
-                f"Eksik Veriler: {briefing['missing_branches']}"
-            )
-            resp = httpx.post(
-                "https://api.openai.com/v1/chat/completions",
-                headers={"Authorization": f"Bearer {settings.OPENAI_API_KEY}"},
-                json={
-                    "model": settings.OPENAI_MODEL,
-                    "messages": [{"role": "user", "content": prompt}],
-                    "temperature": 0.3
-                },
-                timeout=15.0
-            )
-            if resp.status_code == 200:
-                data = resp.json()
-                return data["choices"][0]["message"]["content"].strip()
-        except Exception:
-            pass # Hata durumunda dahili motora düş
+    prompt = (
+        "Sen perakende şarküteri zinciri genel müdür yardımcısısın. "
+        "Aşağıda Python tarafından kuruşu kuruşuna hesaplanmış doğrulanmış günlük şube brifingi verileri bulunmaktadır. "
+        "ASLA yeni sayı uydurma veya hesaplama yapma. Sadece bu rakamları kullanarak yönetim kurulu diliyle "
+        "özetleyici, çarpıcı ve aksiyon odaklı 3 paragraflık bir sabah değerlendirmesi yaz:\n"
+        f"{briefing.get('chain_summary')}\n"
+        f"Şubeler: {briefing.get('branches')}\n"
+        f"Eksik Veriler: {briefing.get('missing_branches')}"
+    )
 
-    # Güvenli fallback: Dahili Zekâ Motoru
-    return generate_internal_retail_nlg(briefing)
+    system_prompt = (
+        "Sen deneyimli bir perakende ve şarküteri operasyon direktörüsün. "
+        "Yalnızca verilen doğrulanmış verileri kullan; asla yeni sayı veya iddia uydurma."
+    )
+
+    res = ai_router.route_and_generate(
+        system_prompt=system_prompt,
+        user_prompt=prompt,
+        context=briefing,
+        preferred_provider=prov,
+        allow_remote=True,
+        privacy_filter_enabled=True
+    )
+    return res.get("text") or generate_internal_retail_nlg(briefing)
 

@@ -320,7 +320,8 @@ class RetailExcelAdapter:
                         product_id=product.id,
                         required_qty=it["quantity"],
                         sales_item_id=sales_item.id,
-                        event_uuid=tx.transaction_uuid
+                        event_uuid=tx.transaction_uuid,
+                        sales_date=tx.transaction_time.date() if tx.transaction_time else None
                     )
                     sales_item.total_cost_amount = item_cost
                     tx_total_cogs += item_cost

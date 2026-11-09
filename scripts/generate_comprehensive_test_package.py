@@ -100,14 +100,15 @@ def load_ai4i_patterns():
     return patterns
 
 
-def generate_comprehensive_test_data():
+def generate_comprehensive_test_data(target_engine=None, target_session=None):
     check_test_environment_safety()
     print("=" * 80)
     print("SABAHBRIFINGIAI — TAM TEST VERİ PAKETİ ÜRETİMİ")
     print("=" * 80)
 
-    Base.metadata.create_all(bind=engine)
-    db = SessionLocal()
+    active_engine = target_engine if target_engine is not None else engine
+    Base.metadata.create_all(bind=active_engine)
+    db = target_session if target_session is not None else SessionLocal()
 
     today = date.today()
     ref_date = today - timedelta(days=1)  # Dünkü operasyon
@@ -163,13 +164,13 @@ def generate_comprehensive_test_data():
         
         vat_1 = db.query(VatRate).filter_by(rate=Decimal("0.0100")).first()
         if not vat_1:
-            vat_1 = VatRate(name="Temel Gıda (%1)", rate=Decimal("0.0100"), description="Süt ve temel gıda")
+            vat_1 = VatRate(name="Temel Gıda (%1)", rate=Decimal("0.0100"))
             db.add(vat_1)
             db.flush()
 
         vat_10 = db.query(VatRate).filter_by(rate=Decimal("0.1000")).first()
         if not vat_10:
-            vat_10 = VatRate(name="İşlenmiş Gıda (%10)", rate=Decimal("0.1000"), description="Şarküteri ve et")
+            vat_10 = VatRate(name="İşlenmiş Gıda (%10)", rate=Decimal("0.1000"))
             db.add(vat_10)
             db.flush()
 

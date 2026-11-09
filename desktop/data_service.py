@@ -25,6 +25,15 @@ from backend.app.core.config import settings
 
 class DataService:
     _active_module: str = "MANUFACTURING" # "MANUFACTURING" or "RETAIL"
+    _is_demo_mode: bool = False
+
+    @classmethod
+    def is_demo_mode(cls) -> bool:
+        return getattr(cls, "_is_demo_mode", False)
+
+    @classmethod
+    def set_demo_mode(cls, enabled: bool):
+        cls._is_demo_mode = bool(enabled)
 
     @classmethod
     def get_active_module(cls) -> str:
@@ -169,8 +178,8 @@ class DataService:
                     "level_str": f"%{pct:.1f}"
                 })
 
-            # Eğer seçili tarihte kayıt yoksa örnek veri üret
-            if not items:
+            # Yalnızca açıkça demo modu seçiliyse örnek gösterim verisi sun
+            if not items and cls.is_demo_mode():
                 items = [
                     {"machine_code": "ENJ-01", "product_name": "Kablo Klipsi", "planned_qty": 5000, "actual_qty": 4880, "good_qty": 4800, "scrap_qty": 80, "attainment_pct": 97.6, "oee_pct": 89.2, "status": "normal", "level_str": "%97.6"},
                     {"machine_code": "ENJ-02", "product_name": "Sigorta Kutusu", "planned_qty": 3600, "actual_qty": 2750, "good_qty": 2680, "scrap_qty": 70, "attainment_pct": 76.4, "oee_pct": 68.5, "status": "critical", "level_str": "%76.4"},
@@ -182,14 +191,16 @@ class DataService:
         finally:
             db.close()
 
-    @staticmethod
-    def get_total_output_metric(target_date: date) -> Dict[str, Any]:
+    @classmethod
+    def get_total_output_metric(cls, target_date: date) -> Dict[str, Any]:
         """Görseldeki 'All Time Earnings' tarzı büyük özet sayı."""
         db = SessionLocal()
         try:
             total_actual = db.query(func.sum(ProductionRecord.actual_qty)).filter(
                 ProductionRecord.record_date == target_date
-            ).scalar() or 21850
+            ).scalar()
+            if total_actual is None:
+                total_actual = 21850 if cls.is_demo_mode() else 0
 
             # Tahmini üretim değeri (Birim parça başı ortalama ~38 TL sanayi çarpanı)
             val = float(total_actual) * 38.5
@@ -233,7 +244,7 @@ class DataService:
                     "color": colors[idx % len(colors)]
                 })
 
-            if not items:
+            if not items and cls.is_demo_mode():
                 items = [
                     {"reason": "Kalıp Sıcaklık Arızası", "duration_min": 65, "percentage": 42.5, "color": "#f59e0b"},
                     {"reason": "Kalıp Değişimi & Ayar", "duration_min": 60, "percentage": 39.2, "color": "#38bdf8"},
@@ -243,8 +254,8 @@ class DataService:
         finally:
             db.close()
 
-    @staticmethod
-    def get_recent_orders(limit: int = 4) -> List[Dict[str, Any]]:
+    @classmethod
+    def get_recent_orders(cls, limit: int = 4) -> List[Dict[str, Any]]:
         """Görseldeki 'Last sales' kartına karşılık gelen sipariş takibi."""
         db = SessionLocal()
         try:
@@ -279,7 +290,7 @@ class DataService:
                     "val_str": f"{int(o.order_qty):,} Adet".replace(",", ".")
                 })
 
-            if not result:
+            if not result and cls.is_demo_mode():
                 result = [
                     {"customer_name": "Borusan Otomotiv", "order_no": "SIP-081", "val_str": "5.000 Adet", "status_str": "Gecikti", "status_color": "#ef4444"},
                     {"customer_name": "Schneider Elektrik", "order_no": "SIP-082", "val_str": "3.500 Adet", "status_str": "Bugün Termin", "status_color": "#f59e0b"},
@@ -557,15 +568,16 @@ class DataService:
             total_amount = sum((float(r[1]) for r in results if r[1]), 0.0)
 
             if not results or total_amount <= 0:
-                # Varsayılan gösterim kataloğu (veri tabanı gününde işlem yoksa şablon dağılım)
-                sample_data = [
-                    {"name": "Peynir Grubu", "amount": 29400.0, "pct": 42.0, "color": "#eab308"},
-                    {"name": "Et & Şarküteri", "amount": 19600.0, "pct": 28.0, "color": "#f43f5e"},
-                    {"name": "Mezeler & Salatalar", "amount": 9800.0, "pct": 14.0, "color": "#10b981"},
-                    {"name": "Zeytin & Yağ", "amount": 7000.0, "pct": 10.0, "color": "#a855f7"},
-                    {"name": "Süt Ürünleri", "amount": 4200.0, "pct": 6.0, "color": "#06b6d4"}
-                ]
-                return sample_data
+                if cls.is_demo_mode():
+                    sample_data = [
+                        {"name": "Peynir Grubu", "amount": 29400.0, "pct": 42.0, "color": "#eab308"},
+                        {"name": "Et & Şarküteri", "amount": 19600.0, "pct": 28.0, "color": "#f43f5e"},
+                        {"name": "Mezeler & Salatalar", "amount": 9800.0, "pct": 14.0, "color": "#10b981"},
+                        {"name": "Zeytin & Yağ", "amount": 7000.0, "pct": 10.0, "color": "#a855f7"},
+                        {"name": "Süt Ürünleri", "amount": 4200.0, "pct": 6.0, "color": "#06b6d4"}
+                    ]
+                    return sample_data
+                return []
 
             breakdown = []
             for idx, (cat_name, amount) in enumerate(results):

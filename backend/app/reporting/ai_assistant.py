@@ -114,70 +114,52 @@ def generate_ai_narrative(
     Yapay zekâ kesinlikle yeni sayı veya kök neden uydurmaz.
     Harici servis yoksa veya hata verirse dahili akıllı NLG motoruna yumuşak geçiş (fallback) yapar.
     """
+    from backend.app.core.ai.router import ai_router
+
     provider = (ai_provider or getattr(settings, "AI_PROVIDER", "INTERNAL")).upper()
     api_key = api_key_override or settings.OPENAI_API_KEY or os.environ.get("OPENAI_API_KEY")
     local_url = local_url_override or settings.LOCAL_LLM_URL
     model_name = model_override or settings.OPENAI_MODEL
 
-    # Eğer harici LLM (OpenAI veya Ollama) isteniyorsa:
-    if provider in ("OPENAI", "OLLAMA") or (api_key or local_url):
-        payload_data = {
-            "report_date": briefing_summary.get("report_date"),
-            "total_planned": briefing_summary.get("total_planned_qty"),
-            "total_actual": briefing_summary.get("total_actual_qty"),
-            "attainment_pct": briefing_summary.get("overall_attainment_pct"),
-            "scrap_pct": briefing_summary.get("overall_scrap_pct"),
-            "total_downtime_min": briefing_summary.get("total_downtime_min"),
-            "top_downtime_causes": [c["reason"] for c in briefing_summary.get("downtime_section", {}).get("pareto_causes", [])[:3]],
-            "critical_alerts": [a["title"] for a in briefing_summary.get("alerts", []) if a.get("severity") == "CRITICAL"],
-            "top_priorities": [p["title"] for p in briefing_summary.get("priorities_section", [])[:3]]
-        }
-        
-        system_prompt = (
-            "Sen deneyimli bir yalın üretim danışmanı ve fabrika yönetim asistanısın. "
-            "Sana sağlanan sayısal KPI verilerini kullanarak fabrika genel müdürüne 3 paragraflık, "
-            "net, aksiyon odaklı, saygılı ve profesyonel bir sabah brifingi metni yaz. "
-            "KESİN KURALLAR: "
-            "1. Verilen sayılar haricinde asla sayı uydurma. "
-            "2. Veride olmayan bir arıza nedeni veya kök neden iddia etme. "
-            "3. Doğrudan aksiyona ve bugün öncelik verilmesi gereken operasyonel konulara odaklan."
-        )
-        
-        user_prompt = f"Dünkü Üretim Göstergeleri Özeti: {payload_data}"
+    # Eğer özel override verilmişse router'daki sağlayıcıyı güncelle
+    if provider == "OPENAI" and api_key:
+        p = ai_router.get_provider("OPENAI")
+        if p:
+            p.initialize({"api_key": api_key, "model": model_name})
+    elif provider == "OLLAMA" and (local_url or model_name):
+        p = ai_router.get_provider("OLLAMA")
+        if p:
+            p.initialize({"endpoint_url": local_url or "http://localhost:11434", "model": model_name or "qwen2.5:7b-instruct"})
 
-        try:
-            target_url = local_url or "https://api.openai.com/v1/chat/completions"
-            if not target_url.endswith("/chat/completions"):
-                target_url = target_url.rstrip("/") + "/chat/completions"
+    payload_data = {
+        "report_date": briefing_summary.get("report_date"),
+        "total_planned": briefing_summary.get("total_planned_qty"),
+        "total_actual": briefing_summary.get("total_actual_qty"),
+        "attainment_pct": briefing_summary.get("overall_attainment_pct"),
+        "scrap_pct": briefing_summary.get("overall_scrap_pct"),
+        "total_downtime_min": briefing_summary.get("total_downtime_min"),
+        "top_downtime_causes": [c["reason"] for c in briefing_summary.get("downtime_section", {}).get("pareto_causes", [])[:3]],
+        "critical_alerts": [a["title"] for a in briefing_summary.get("alerts", []) if a.get("severity") == "CRITICAL"],
+        "top_priorities": [p["title"] for p in briefing_summary.get("priorities_section", [])[:3]]
+    }
 
-            headers = {
-                "Content-Type": "application/json"
-            }
-            if api_key:
-                headers["Authorization"] = f"Bearer {api_key}"
-            else:
-                headers["Authorization"] = "Bearer ollama"
+    system_prompt = (
+        "Sen deneyimli bir yalın üretim danışmanı ve fabrika yönetim asistanısın. "
+        "Sana sağlanan sayısal KPI verilerini kullanarak fabrika genel müdürüne 3 paragraflık, "
+        "net, aksiyon odaklı, saygılı ve profesyonel bir sabah brifingi metni yaz. "
+        "KESİN KURALLAR: "
+        "1. Verilen sayılar haricinde asla sayı uydurma. "
+        "2. Veride olmayan bir arıza nedeni veya kök neden iddia etme. "
+        "3. Doğrudan aksiyona ve bugün öncelik verilmesi gereken operasyonel konulara odaklan."
+    )
+    user_prompt = f"Dünkü Üretim Göstergeleri Özeti: {payload_data}"
 
-            body = {
-                "model": model_name or ("llama3" if "localhost" in target_url else "gpt-4o-mini"),
-                "messages": [
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_prompt}
-                ],
-                "temperature": 0.3,
-                "max_tokens": 500
-            }
-
-            with httpx.Client(timeout=12.0) as client:
-                resp = client.post(target_url, headers=headers, json=body)
-                if resp.status_code == 200:
-                    data = resp.json()
-                    content = data["choices"][0]["message"]["content"].strip()
-                    if content:
-                        return content
-        except Exception as e:
-            # LLM bağlantı hatası durumunda sessizce dahili NLG motoruna dön
-            pass
-
-    # Varsayılan ve garantili motor: Dahili Deterministik Doğal Dil Motoru
-    return generate_internal_nlg_narrative(briefing_summary)
+    res = ai_router.route_and_generate(
+        system_prompt=system_prompt,
+        user_prompt=user_prompt,
+        context=briefing_summary,
+        preferred_provider=provider,
+        allow_remote=bool(api_key) if provider != "INTERNAL" else False,
+        privacy_filter_enabled=True
+    )
+    return res.get("text") or generate_internal_nlg_narrative(briefing_summary)

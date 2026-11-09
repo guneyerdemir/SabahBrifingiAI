@@ -7,7 +7,9 @@ tolerans sınırlarını ve veri güvenliği kontrollerini doğrular.
 from decimal import Decimal
 from datetime import date, timedelta
 import pytest
-from backend.app.models.base import SessionLocal
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from backend.app.models.base import Base
 from backend.app.models.retail import RetailTenant, Branch, ProductBatch, SalesTransaction, SpoilageRecord
 from backend.app.models.production import Tenant as MfgTenant, ProductionRecord, DowntimeRecord, OrderRecord
 from backend.app.analytics.kpi_engine import (
@@ -22,11 +24,15 @@ from scripts.generate_comprehensive_test_package import generate_comprehensive_t
 
 @pytest.fixture(scope="module")
 def db_session():
-    # Test paketini deterministik olarak kur
-    generate_comprehensive_test_data()
-    db = SessionLocal()
+    # Canlı veritabanından tamamen izole in-memory SQLite oturumu
+    test_engine = create_engine("sqlite:///:memory:", echo=False)
+    Base.metadata.create_all(bind=test_engine)
+    TestSession = sessionmaker(bind=test_engine)
+    db = TestSession()
+    generate_comprehensive_test_data(target_engine=test_engine, target_session=db)
     yield db
     db.close()
+    test_engine.dispose()
 
 
 def test_retail_kpi_mathematical_precision(db_session):

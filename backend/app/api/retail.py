@@ -225,7 +225,8 @@ def sync_branch_events(
                         product_id=it["product_id"],
                         required_qty=Decimal(str(it["quantity"])),
                         sales_item_id=item.id,
-                        event_uuid=ev.event_uuid
+                        event_uuid=ev.event_uuid,
+                        sales_date=tx.transaction_time.date() if tx.transaction_time else None
                     )
                     item.total_cost_amount = item_cost
                     tx_cogs += item_cost
@@ -461,7 +462,8 @@ def create_manual_sale(
             product_id=it.product_id,
             required_qty=it.quantity,
             sales_item_id=item.id,
-            event_uuid=req.transaction_uuid
+            event_uuid=req.transaction_uuid,
+            sales_date=tx.transaction_time.date() if tx.transaction_time else None
         )
         item.total_cost_amount = cost
         total_cogs += cost

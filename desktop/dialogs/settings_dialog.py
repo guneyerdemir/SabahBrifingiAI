@@ -7,9 +7,12 @@ from PySide6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit,
     QPushButton, QSpinBox, QDoubleSpinBox, QTabWidget,
     QWidget, QMessageBox, QFrame, QCheckBox, QApplication,
-    QFileDialog, QTimeEdit
+    QFileDialog, QTimeEdit, QComboBox
 )
 from PySide6.QtCore import Qt, QTime
+
+from backend.app.core.config import settings
+from backend.app.core.ai.router import ai_router
 
 from backend.app.core.licensing import (
     get_formatted_hardware_id,
@@ -23,7 +26,7 @@ class SettingsDialog(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Sistem Ayarları ve Entegrasyonlar")
-        self.setFixedSize(620, 500)
+        self.setFixedSize(660, 580)
         self.setStyleSheet("""
             QDialog {
                 background-color: #0d1117;
@@ -231,22 +234,93 @@ class SettingsDialog(QDialog):
 
         tabs.addTab(t3, "🔌 ERP Bağlantısı")
 
-        # Tab 4: Yerel AI (Ollama)
+        # Tab 4: Hibrit AI ve Gizlilik
         t4 = QWidget()
         l4 = QVBoxLayout(t4)
-        l4.setSpacing(10)
-        l4.addWidget(QLabel("<b style='color:#34d399;'>Yerel Yapay Zekâ (Ollama / LLM):</b>"))
-        
-        self.ai_url = QLineEdit("http://localhost:11434/v1")
-        l4.addWidget(QLabel("Ollama Yerel API Adresi:"))
-        l4.addWidget(self.ai_url)
+        l4.setSpacing(8)
 
-        self.ai_model = QLineEdit("qwen2.5:7b-instruct (veya llama3.1)")
-        l4.addWidget(QLabel("Kullanılacak Yerel Model Adı:"))
-        l4.addWidget(self.ai_model)
+        l4.addWidget(QLabel("<b style='color:#38bdf8; font-size:12px;'>🤖 Hibrit AI ve Karar Destek Modeli:</b>"))
+
+        # Sağlayıcı Seçimi
+        p_row = QHBoxLayout()
+        p_row.addWidget(QLabel("AI Sağlayıcısı:"))
+        self.combo_ai_provider = QComboBox()
+        self.combo_ai_provider.setStyleSheet("background: #0d1117; color: #ffffff; padding: 5px; border: 1px solid #334155; border-radius: 6px;")
+        self.combo_ai_provider.addItem("Dahili Deterministik Zekâ Motoru (%100 Çevrimdışı)", "INTERNAL")
+        self.combo_ai_provider.addItem("Yerel Ollama (Llama 3 / Mistral / Qwen)", "OLLAMA")
+        self.combo_ai_provider.addItem("OpenAI (GPT-4o / GPT-4o-mini)", "OPENAI")
+        self.combo_ai_provider.addItem("Google Gemini (gemini-1.5-flash)", "GEMINI")
+        self.combo_ai_provider.addItem("Anthropic Claude (claude-3-5-haiku)", "ANTHROPIC")
+
+        current_prov = getattr(settings, "AI_PROVIDER", "INTERNAL").upper()
+        idx = self.combo_ai_provider.findData(current_prov)
+        if idx >= 0:
+            self.combo_ai_provider.setCurrentIndex(idx)
+        p_row.addWidget(self.combo_ai_provider, 1)
+        l4.addLayout(p_row)
+
+        # Model Adı
+        m_row = QHBoxLayout()
+        m_row.addWidget(QLabel("Model Adı:"))
+        self.txt_ai_model = QLineEdit(getattr(settings, "OPENAI_MODEL", "gpt-4o-mini"))
+        m_row.addWidget(self.txt_ai_model, 1)
+        l4.addLayout(m_row)
+
+        # API Anahtarı (Şifreli Alan)
+        k_row = QHBoxLayout()
+        k_row.addWidget(QLabel("API Anahtarı:"))
+        self.txt_api_key = QLineEdit(getattr(settings, "OPENAI_API_KEY", "") or "")
+        self.txt_api_key.setEchoMode(QLineEdit.Password)
+        self.txt_api_key.setPlaceholderText("sk-... veya AI Studio Key")
+        self.chk_show_key = QCheckBox("Göster")
+        self.chk_show_key.toggled.connect(lambda checked: self.txt_api_key.setEchoMode(QLineEdit.Normal if checked else QLineEdit.Password))
+        k_row.addWidget(self.txt_api_key, 1)
+        k_row.addWidget(self.chk_show_key)
+        l4.addLayout(k_row)
+
+        # Yerel URL (Ollama vb.)
+        u_row = QHBoxLayout()
+        u_row.addWidget(QLabel("Yerel Endpoint (Ollama):"))
+        self.txt_ai_url = QLineEdit(getattr(settings, "LOCAL_LLM_URL", "http://localhost:11434") or "http://localhost:11434")
+        u_row.addWidget(self.txt_ai_url, 1)
+        l4.addLayout(u_row)
+
+        # Gizlilik ve Çevrimdışı Seçenekleri
+        self.chk_ai_privacy = QCheckBox("🛡️ AI Veri Gizlilik Filtresini Etkinleştir (Kişisel verileri, parolaları maskele)")
+        self.chk_ai_privacy.setChecked(True)
+        l4.addWidget(self.chk_ai_privacy)
+
+        self.chk_ai_offline = QCheckBox("🔒 Yalnızca Yerel/Çevrimdışı Çalış (Dış bulut servislerine veri aktarımını engelle)")
+        self.chk_ai_offline.setChecked(current_prov == "INTERNAL")
+        l4.addWidget(self.chk_ai_offline)
+
+        # Bağlantı Testi ve Durum Çubuğu
+        test_row = QHBoxLayout()
+        btn_test_ai = QPushButton("🔌 Bağlantıyı Test Et")
+        btn_test_ai.setStyleSheet("""
+            QPushButton {
+                background: #1e293b;
+                color: #38bdf8;
+                font-weight: 700;
+                padding: 6px 14px;
+                border: 1px solid #0284c7;
+                border-radius: 6px;
+            }
+            QPushButton:hover {
+                background: #0369a1;
+                color: #ffffff;
+            }
+        """)
+        btn_test_ai.setCursor(Qt.PointingHandCursor)
+        btn_test_ai.clicked.connect(self._test_ai_connection)
+
+        self.lbl_ai_status = QLabel("<span style='color:#94a3b8;'>Durum: Test edilmedi.</span>")
+        test_row.addWidget(btn_test_ai)
+        test_row.addWidget(self.lbl_ai_status, 1)
+        l4.addLayout(test_row)
+
         l4.addStretch()
-
-        tabs.addTab(t4, "🧠 Yerel AI (LLM)")
+        tabs.addTab(t4, "🧠 Hibrit AI ve Gizlilik")
 
         # Tab 5: Cihaz Lisansı & Yetki
         t5 = QWidget()
@@ -370,6 +444,39 @@ class SettingsDialog(QDialog):
         )
         self.accept()
 
+    def _test_ai_connection(self):
+        prov_id = self.combo_ai_provider.currentData() or "INTERNAL"
+        api_key = self.txt_api_key.text().strip()
+        model_name = self.txt_ai_model.text().strip()
+        url = self.txt_ai_url.text().strip()
+
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        self.lbl_ai_status.setText("<span style='color:#38bdf8;'>Bağlantı test ediliyor...</span>")
+        QApplication.processEvents()
+
+        try:
+            kwargs = {}
+            if prov_id in ("OPENAI", "GEMINI", "ANTHROPIC"):
+                kwargs["api_key"] = api_key
+                kwargs["model"] = model_name
+            elif prov_id == "OLLAMA":
+                kwargs["endpoint_url"] = url
+                kwargs["model"] = model_name
+
+            res = ai_router.test_provider_connection(prov_id, **kwargs)
+            if res.get("connected"):
+                self.lbl_ai_status.setText(
+                    f"<span style='color:#10b981; font-weight:700;'>✓ Başarılı ({res.get('latency_ms', 0)} ms)</span>: {res.get('details', '')}"
+                )
+            else:
+                self.lbl_ai_status.setText(
+                    f"<span style='color:#ef4444; font-weight:700;'>✗ Başarısız</span>: {res.get('details', 'Bağlantı kurulamadı.')}"
+                )
+        except Exception as e:
+            self.lbl_ai_status.setText(f"<span style='color:#ef4444;'>Hata: {str(e)}</span>")
+        finally:
+            QApplication.restoreOverrideCursor()
+
     def _save(self):
         folder = self.txt_watch_folder.text().strip()
         if folder:
@@ -380,5 +487,15 @@ class SettingsDialog(QDialog):
             cfg["archive_processed"] = self.chk_archive.isChecked()
             FolderWatcherService.save_config(cfg)
 
-        QMessageBox.information(self, "Bilgi", "Ayarlar ve klasör dinleme yapılandırması başarıyla kaydedildi.")
+        # AI Ayarlarını Kaydet
+        prov_id = self.combo_ai_provider.currentData() or "INTERNAL"
+        settings.AI_PROVIDER = prov_id
+        if self.txt_api_key.text().strip():
+            settings.OPENAI_API_KEY = self.txt_api_key.text().strip()
+        if self.txt_ai_model.text().strip():
+            settings.OPENAI_MODEL = self.txt_ai_model.text().strip()
+        if self.txt_ai_url.text().strip():
+            settings.LOCAL_LLM_URL = self.txt_ai_url.text().strip()
+
+        QMessageBox.information(self, "Bilgi", "Ayarlar, klasör dinleme ve AI yapılandırması başarıyla kaydedildi.")
         self.accept()
