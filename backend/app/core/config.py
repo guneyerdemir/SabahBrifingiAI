@@ -1,3 +1,5 @@
+import os
+import secrets
 import sys
 from pathlib import Path
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -14,6 +16,32 @@ else:
 DATA_DIR = BASE_DIR / "data"
 STORAGE_DIR = DATA_DIR / "storage"
 SAMPLE_DIR = DATA_DIR / "sample"
+
+
+def get_or_generate_secret_key() -> str:
+    """Sabit anahtarları engeller; ortamdan veya makineye özel oluşturulan dosyadan güvenli anahtar yükler."""
+    env_key = os.getenv("SECRET_KEY")
+    if env_key and env_key != "local-secret-key-change-in-production-sabah-brifingi":
+        return env_key
+
+    key_file = STORAGE_DIR / ".machine_secret_key"
+    if key_file.exists():
+        try:
+            stored = key_file.read_text(encoding="utf-8").strip()
+            if stored and len(stored) >= 32:
+                return stored
+        except Exception:
+            pass
+
+    # İlk çalıştırmada makineye özel 64-bayt entropi ile anahtar üret
+    STORAGE_DIR.mkdir(parents=True, exist_ok=True)
+    new_key = secrets.token_urlsafe(48)
+    try:
+        key_file.write_text(new_key, encoding="utf-8")
+    except Exception:
+        pass
+    return new_key
+
 
 class Settings(BaseSettings):
     PROJECT_NAME: str = "Sabah Brifingi AI — Üretim Yönetici Asistanı"
@@ -32,7 +60,7 @@ class Settings(BaseSettings):
     
     # Security & Environment
     ENVIRONMENT: str = "production"
-    SECRET_KEY: str = "local-secret-key-change-in-production-sabah-brifingi"
+    SECRET_KEY: str = get_or_generate_secret_key()
     CORS_ORIGINS: list[str] = [
         "http://localhost:5173",
         "http://127.0.0.1:5173",

@@ -27,6 +27,7 @@ data/storage/*.db
 data/storage/*.sqlite
 data/storage/*.lic
 data/storage/*.pdf
+data/storage/.machine_secret_key
 data/storage/temp_uploads/*
 !data/storage/temp_uploads/.gitkeep
 data/storage/pdf_reports/*

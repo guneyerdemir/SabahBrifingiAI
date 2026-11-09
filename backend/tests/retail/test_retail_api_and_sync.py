@@ -15,8 +15,9 @@ from backend.app.main import app
 from backend.app.models.base import Base, get_db
 from backend.app.models.retail import (
     RetailTenant, Branch, VatRate, ProductCategory, Product, ProductBatch,
-    SalesTransaction
+    SalesTransaction, RetailUser
 )
+from backend.app.core.auth import hash_password, create_access_token
 
 # Test DB Setup with StaticPool so all threads/sessions share the same in-memory SQLite DB
 test_engine = create_engine(
@@ -88,12 +89,35 @@ def setup_test_retail_data():
         total_cost_amount=Decimal("700.00"), status="COMPLETED"
     )
     db.add(tx)
+
+    user = RetailUser(
+        tenant_id=tenant.id,
+        branch_id=branch.id,
+        username="api_test_user",
+        full_name="API Test Kullanıcısı",
+        hashed_password=hash_password("Test1234!"),
+        role="OWNER"
+    )
+    db.add(user)
     db.commit()
     db.close()
 
 
+def get_auth_headers():
+    db = TestingSessionLocal()
+    user = db.query(RetailUser).filter_by(username="api_test_user").first()
+    token = create_access_token(
+        user_id=user.id,
+        tenant_id=user.tenant_id,
+        username=user.username,
+        role=user.role
+    )
+    db.close()
+    return {"Authorization": f"Bearer {token}"}
+
+
 def test_api_get_latest_briefing():
-    resp = client.get("/api/retail/briefing/latest")
+    resp = client.get("/api/retail/briefing/latest", headers=get_auth_headers())
     assert resp.status_code == 200
     data = resp.json()
     assert "chain_summary" in data
@@ -103,7 +127,7 @@ def test_api_get_latest_briefing():
 
 
 def test_api_download_briefing_pdf():
-    resp = client.get("/api/retail/briefing/pdf")
+    resp = client.get("/api/retail/briefing/pdf", headers=get_auth_headers())
     assert resp.status_code == 200
     assert resp.headers["content-type"] == "application/pdf"
     assert len(resp.content) > 1000
@@ -147,14 +171,14 @@ def test_api_sync_events_idempotency():
     }
 
     # İlk gönderim -> Başarılı (processed_count == 1)
-    resp1 = client.post("/api/retail/sync/events", json=payload)
+    resp1 = client.post("/api/retail/sync/events", json=payload, headers=get_auth_headers())
     assert resp1.status_code == 200
     res1 = resp1.json()
     assert res1["processed_count"] == 1
     assert res1["already_processed_count"] == 0
 
     # İkinci gönderim (Aynı paket tekrar yollandı) -> Idempotent koruması (already_processed_count == 1)
-    resp2 = client.post("/api/retail/sync/events", json=payload)
+    resp2 = client.post("/api/retail/sync/events", json=payload, headers=get_auth_headers())
     assert resp2.status_code == 200
     res2 = resp2.json()
     assert res2["processed_count"] == 0
@@ -183,7 +207,7 @@ def test_api_manual_sale_fefo():
             }
         ]
     }
-    resp = client.post("/api/retail/sales/manual", json=body)
+    resp = client.post("/api/retail/sales/manual", json=body, headers=get_auth_headers())
     assert resp.status_code == 200
     data = resp.json()
     assert data["status"] == "COMPLETED"

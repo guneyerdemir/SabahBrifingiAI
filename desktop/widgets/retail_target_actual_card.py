@@ -79,7 +79,7 @@ class RetailTargetVsActualCard(QFrame):
         self.axis_y.setLabelsColor(QColor(TEXT_MUTED))
         self.axis_y.setLabelsFont(QFont("Segoe UI", 7))
         self.axis_y.setGridLineColor(QColor("#2d3748"))
-        self.axis_y.setLabelFormat("₺%.0f")
+        self.axis_y.setLabelFormat("%.0f TL")
 
         self.chart.addAxis(self.axis_x, Qt.AlignBottom)
         self.chart.addAxis(self.axis_y, Qt.AlignLeft)
@@ -126,13 +126,15 @@ class RetailTargetVsActualCard(QFrame):
                 max_val = a_val
 
         overall_pct = (tot_actual / tot_target * 100.0) if tot_target > 0 else 0.0
-        self.lbl_summary.setText(f"Zincir Hedef: ₺{tot_target:,.0f} | Gerçekleşen: ₺{tot_actual:,.0f} (%{overall_pct:.1f})".replace(",", "."))
+        tot_target_str = f"{tot_target:,.2f} TL".replace(",", "X").replace(".", ",").replace("X", ".")
+        tot_actual_str = f"{tot_actual:,.2f} TL".replace(",", "X").replace(".", ",").replace("X", ".")
+        self.lbl_summary.setText(f"Zincir Hedef: {tot_target_str}  |  Gerçekleşen: {tot_actual_str} (%{overall_pct:.1f})")
 
         series = QBarSeries()
         series.append(set_target)
         series.append(set_actual)
         series.setLabelsVisible(True)
-        series.setLabelsFormat("₺@value")
+        series.setLabelsFormat("@value TL")
         series.setLabelsPosition(QBarSeries.LabelsOutsideEnd)
 
         self.chart.addSeries(series)

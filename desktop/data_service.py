@@ -820,19 +820,13 @@ class DataService:
     def get_retail_branch_target_vs_actual(target_date: Optional[date] = None) -> List[Dict[str, Any]]:
         """Şube bazlı bütçe hedefi ve gerçekleşen ciro karşılaştırmasını döner."""
         raw = DataService.get_retail_branch_turnover_vs_spoilage(target_date)
-        # Şube büyüklüklerine göre bütçelenmiş günlük ciro hedefleri
-        target_map = {
-            "Kadıköy": 30000.0,
-            "Beşiktaş": 22000.0,
-            "Bakırköy": 19000.0
-        }
 
         result = []
         for b in raw:
             b_name = b["branch_name"]
             actual = b["turnover"]
-            # Eğer şube özel hedefi yoksa gerçekleşenin %105'i baz alınır
-            target = target_map.get(b_name, round(actual * 1.05, 0))
+            # Veritabanındaki resmi şube bütçe hedefi (branch.target_daily_turnover) kullanılır
+            target = b["target"]
             ratio = round((actual / target) * 100.0, 1) if target > 0 else 0.0
 
             result.append({

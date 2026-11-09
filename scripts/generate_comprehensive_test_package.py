@@ -43,6 +43,26 @@ RAW_DIR = ROOT / "data" / "test_data" / "raw"
 TRANSFORMED_DIR.mkdir(parents=True, exist_ok=True)
 
 
+def check_test_environment_safety():
+    """Gerçek müşteri veritabanını test verisi üretimi veya silinmesinden korur."""
+    is_test_env = (
+        os.getenv("SABAH_ENV") == "test"
+        or "--force-test-env" in sys.argv
+        or os.getenv("PYTEST_CURRENT_TEST") is not None
+    )
+    if not is_test_env:
+        print("\n" + "="*80)
+        print("🚨 GÜVENLİK ENGELİ: Test Veri Üreticisi Reddedildi!")
+        print("Test veri paketi üreticisi yalnızca TEST ortamında çalışabilir.")
+        print("Canlı müşteri veritabanının (Production DB) kazara ezilmesini önlemek amacıyla")
+        print("çalışma durduruldu.")
+        print("\nÇalıştırmak için lütfen test ortamını doğrulayınız:")
+        print("  PowerShell: $env:SABAH_ENV='test'; .venv\\Scripts\\python scripts\\generate_comprehensive_test_package.py")
+        print("  veya:       .venv\\Scripts\\python scripts\\generate_comprehensive_test_package.py --force-test-env")
+        print("="*80 + "\n")
+        raise PermissionError("GÜVENLİK İHLALİ: Test üreticisi yalnızca TEST ortamında çalıştırılabilir (SABAH_ENV=test).")
+
+
 def load_ai4i_patterns():
     """UCI AI4I 2020 verisinden gerçekçi endüstriyel arıza ve duruş örüntülerini çeker."""
     csv_path = RAW_DIR / "ai4i2020.csv"
@@ -81,6 +101,7 @@ def load_ai4i_patterns():
 
 
 def generate_comprehensive_test_data():
+    check_test_environment_safety()
     print("=" * 80)
     print("SABAHBRIFINGIAI — TAM TEST VERİ PAKETİ ÜRETİMİ")
     print("=" * 80)

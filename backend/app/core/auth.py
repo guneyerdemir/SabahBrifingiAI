@@ -179,7 +179,15 @@ def get_current_user(
             branch_id=user.branch_id
         )
 
-    # Yerel Masaüstü / Geliştirici Modu: Eğer token yoksa yerel varsayılan tenant sahibini kullan
+    # Token iletilmediğinde Varsayılan Ret Politikası
+    if settings.ENVIRONMENT != "development":
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Yetkilendirme gereklidir. Geçerli bir Bearer Token veya X-Auth-Token iletilmedi.",
+            headers={"WWW-Authenticate": "Bearer"}
+        )
+
+    # Yalnızca açık geliştirme (development) ortamında kontrollü yerel kullanıcı
     default_tenant = db.query(RetailTenant).filter(RetailTenant.is_active == True).first()
     if default_tenant:
         user = db.query(RetailUser).filter(
@@ -195,18 +203,11 @@ def get_current_user(
                 role=user.role,
                 branch_id=user.branch_id
             )
-        return AuthenticatedUser(
-            id="local-owner",
-            tenant_id=default_tenant.id,
-            username="local_admin",
-            full_name="Yerel Yönetici",
-            role="OWNER",
-            branch_id=None
-        )
 
     raise HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
-        detail="Yetkilendirme gereklidir. Lütfen geçerli bir oturum anahtarı iletiniz."
+        detail="Yetkilendirme gereklidir. Lütfen geçerli bir oturum anahtarı iletiniz.",
+        headers={"WWW-Authenticate": "Bearer"}
     )
 
 

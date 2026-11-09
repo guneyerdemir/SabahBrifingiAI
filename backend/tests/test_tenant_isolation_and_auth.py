@@ -191,3 +191,14 @@ def test_cross_tenant_sync_rejected(client, setup_multi_tenant_db):
     assert res.status_code == 404
     assert "bu işletmeye (tenant) ait değil" in res.json()["detail"]
 
+
+def test_anonymous_access_rejected_with_401(client, setup_multi_tenant_db):
+    """
+    Kritik Güvenlik Testi:
+    Token olmadan yapılan API istekleri (anonim erişim) kesinlikle 401 Unauthorized
+    ile reddedilmeli, asla varsayılan admin oturumu sağlanmamalıdır.
+    """
+    res = client.get("/api/retail/branches")  # Header'da token yok
+    assert res.status_code == 401
+    assert "Yetkilendirme gereklidir" in res.json()["detail"]
+
