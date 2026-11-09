@@ -212,6 +212,26 @@ class FolderWatcherService:
 
                     else:
                         # Üretim İçe Aktarımı
+                        adapter = ExcelAdapter(file_path)
+                        from backend.app.models.production import Tenant, UploadBatch
+                        tenant = db.query(Tenant).first()
+                        if tenant:
+                            existing_b = db.query(UploadBatch).filter_by(
+                                tenant_id=tenant.id,
+                                file_hash=adapter.file_hash
+                            ).first()
+                            if existing_b:
+                                logger.info(f"Mükerrer üretim dosyası atlandı: {file_path.name}")
+                                shutil.move(str(file_path), str(archive_dir / dest_archive_name))
+                                results.append({
+                                    "filename": file_path.name,
+                                    "module": "Üretim Fabrikası",
+                                    "status": "ATLANDI (MÜKERRER)",
+                                    "records": 0,
+                                    "target_date": "Daha önce işlenmiş"
+                                })
+                                continue
+
                         preview = ExcelAdapter.parse_and_preview(str(file_path))
                         if not preview.get("valid_rows"):
                             raise ValueError(f"Üretim dosyasında geçerli satır bulunamadı: {preview.get('errors')}")

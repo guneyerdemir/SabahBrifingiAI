@@ -179,6 +179,20 @@ class UploadDialog(QDialog):
                     db.commit()
                     db.refresh(tenant)
 
+                # Mükerrer Yükleme Kontrolü (Idempotency Guard)
+                existing_batch = db.query(UploadBatch).filter_by(
+                    tenant_id=tenant.id,
+                    file_hash=adapter.file_hash
+                ).first()
+                if existing_batch:
+                    QMessageBox.warning(
+                        self, "Mükerrer Dosya Uyarısı",
+                        f"Bu dosya ({existing_batch.file_name}) daha önce zaten içe aktarılmıştır!\n\n"
+                        f"Önceki Yükleme: {existing_batch.uploaded_at.strftime('%d.%m.%Y %H:%M')}\n"
+                        f"Veri bütünlüğünü ve deterministik KPI hesaplamalarını korumak için mükerrer yükleme engellendi."
+                    )
+                    return
+
                 batch = UploadBatch(
                     tenant_id=tenant.id,
                     file_name=Path(self.selected_file).name,
