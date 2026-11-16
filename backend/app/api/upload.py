@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from backend.app.core.config import settings
 from backend.app.core.security import sanitize_filename
+from backend.app.core.auth import require_roles, AuthenticatedUser
 from backend.app.models.base import get_db
 from backend.app.models.production import Tenant, UploadBatch, ProductionRecord, DowntimeRecord, OrderRecord
 from backend.app.adapters.excel_adapter import ExcelAdapter
@@ -19,7 +20,10 @@ UPLOAD_TEMP_DIR = settings.STORAGE_DIR / "temp_uploads"
 UPLOAD_TEMP_DIR.mkdir(parents=True, exist_ok=True)
 
 @router.post("/inspect", response_model=FileInspectResponse)
-async def inspect_uploaded_file(file: UploadFile = File(...)):
+async def inspect_uploaded_file(
+    file: UploadFile = File(...),
+    current_user: AuthenticatedUser = Depends(require_roles(["ADMIN", "MANAGER", "OPERATOR"]))
+):
     """
     Excel veya CSV dosyasını sunucuya alır, biçimini inceler,
     sütunları ve otomatik eşleştirme önerilerini döner.
@@ -50,6 +54,7 @@ async def confirm_and_import_data(
     temp_file_name: str = Form(...),
     dataset_type: str = Form("COMBINED"), # PRODUCTION, DOWNTIME, ORDER, COMBINED
     mappings_json: str = Form(...), # JSON string
+    current_user: AuthenticatedUser = Depends(require_roles(["ADMIN", "MANAGER", "OPERATOR"])),
     db: Session = Depends(get_db)
 ):
     """

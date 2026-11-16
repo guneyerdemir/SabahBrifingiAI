@@ -6,7 +6,7 @@ SabahBrifingiAI Retail Edition — Paket 2 Analitik, FEFO ve Stok Doğrulama Tes
 
 import pytest
 from decimal import Decimal
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
@@ -79,12 +79,13 @@ def test_fefo_multi_batch_allocation(retail_session):
     session = retail_session
     tenant, branch, product = setup_base_master_data(session)
 
+    today = date.today()
     b1 = ProductBatch(
         tenant_id=tenant.id,
         branch_id=branch.id,
         product_id=product.id,
         batch_code="B1-ESKI",
-        expiration_date=date(2026, 11, 10),
+        expiration_date=today + timedelta(days=10),
         initial_quantity=Decimal("3.000"),
         current_quantity=Decimal("3.000"),
         unit_cost_ex_vat=Decimal("200.0000"),
@@ -95,7 +96,7 @@ def test_fefo_multi_batch_allocation(retail_session):
         branch_id=branch.id,
         product_id=product.id,
         batch_code="B2-YENI",
-        expiration_date=date(2026, 11, 20),
+        expiration_date=today + timedelta(days=20),
         initial_quantity=Decimal("5.000"),
         current_quantity=Decimal("5.000"),
         unit_cost_ex_vat=Decimal("250.0000"),

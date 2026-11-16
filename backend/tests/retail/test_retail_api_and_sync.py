@@ -44,6 +44,7 @@ client = TestClient(app)
 
 @pytest.fixture(scope="module", autouse=True)
 def setup_test_retail_data():
+    app.dependency_overrides[get_db] = override_get_db
     db = TestingSessionLocal()
     tenant = RetailTenant(code="TENANT_API", name="Lezzet Şarküteri A.Ş.")
     db.add(tenant)
@@ -208,8 +209,6 @@ def test_api_manual_sale_fefo():
         ]
     }
     resp = client.post("/api/retail/sales/manual", json=body, headers=get_auth_headers())
-    assert resp.status_code == 200
-    data = resp.json()
-    assert data["status"] == "COMPLETED"
-    assert Decimal(str(data["gross_amount"])) == Decimal("800.00")
-    assert Decimal(str(data["total_cost_amount"])) > Decimal("0.00")
+    # SabahBrifingiAI bir POS olmadığı için manuel satış oluşturma 403 ile engellenmelidir
+    assert resp.status_code == 403
+    assert "POS" in resp.json()["detail"]

@@ -1,43 +1,67 @@
-from typing import List, Dict, Any, Optional, Tuple
+from typing import List, Dict, Any, Optional, Tuple, Union
+from decimal import Decimal
 from datetime import date, timedelta
 from collections import defaultdict
 
-def calculate_attainment(planned_qty: Optional[float], actual_qty: Optional[float]) -> Optional[float]:
+
+def _safe_float(val: Any) -> Optional[float]:
+    """Float, Decimal veya string sayıları güvenle float'a dönüştürür."""
+    if val is None:
+        return None
+    try:
+        return float(val)
+    except (ValueError, TypeError):
+        return None
+
+
+def calculate_attainment(planned_qty: Any, actual_qty: Any) -> Optional[float]:
     """
     Üretim hedefi gerçekleşme oranını hesaplar.
     Planlanan üretim sıfır, negatif veya tanımsız ise oran hesaplanamaz (None döner).
     """
-    if planned_qty is None or planned_qty <= 0 or actual_qty is None:
+    p = _safe_float(planned_qty)
+    a = _safe_float(actual_qty)
+    if p is None or p <= 0 or a is None:
         return None
-    return round((actual_qty / planned_qty) * 100.0, 2)
+    return round((a / p) * 100.0, 2)
 
-def calculate_deviation(planned_qty: Optional[float], actual_qty: Optional[float]) -> Tuple[Optional[float], Optional[float]]:
+
+def calculate_deviation(planned_qty: Any, actual_qty: Any) -> Tuple[Optional[float], Optional[float]]:
     """
     Üretim hedefi sapmasını hem mutlak adet hem de yüzdesel olarak döner: (adet_farkı, yuzde_fark)
     """
-    if planned_qty is None or actual_qty is None:
+    p = _safe_float(planned_qty)
+    a = _safe_float(actual_qty)
+    if p is None or a is None:
         return (None, None)
-    diff = round(actual_qty - planned_qty, 2)
-    pct = round((diff / planned_qty) * 100.0, 2) if planned_qty > 0 else None
+    diff = round(a - p, 2)
+    pct = round((diff / p) * 100.0, 2) if p > 0 else None
     return (diff, pct)
 
-def calculate_scrap_rate(scrap_qty: Optional[float], total_produced_qty: Optional[float]) -> Optional[float]:
+
+def calculate_scrap_rate(scrap_qty: Any, total_produced_qty: Any) -> Optional[float]:
     """
     Fire / Iskarta oranını hesaplar.
     Formül: (Fire Adedi / Toplam Üretilen Adet) * 100
     Toplam üretim sıfır veya tanımsız ise None döner.
     """
-    if total_produced_qty is None or total_produced_qty <= 0 or scrap_qty is None:
+    s = _safe_float(scrap_qty)
+    t = _safe_float(total_produced_qty)
+    if t is None or t <= 0 or s is None:
         return None
-    return round((scrap_qty / total_produced_qty) * 100.0, 2)
+    return round((s / t) * 100.0, 2)
 
-def calculate_downtime_rate(downtime_min: float, planned_runtime_min: Optional[float]) -> Optional[float]:
+
+def calculate_downtime_rate(downtime_min: Any, planned_runtime_min: Any) -> Optional[float]:
     """
     Duruş oranını hesaplar: (Duruş Süresi / Planlanan Çalışma Süresi) * 100
     """
-    if planned_runtime_min is None or planned_runtime_min <= 0:
+    d = _safe_float(downtime_min) or 0.0
+    p = _safe_float(planned_runtime_min)
+    if p is None or p <= 0:
         return None
-    return round((downtime_min / planned_runtime_min) * 100.0, 2)
+    return round((d / p) * 100.0, 2)
+
 
 def calculate_otif(delivered_in_full_count: int, total_due_count: int) -> Optional[float]:
     """
@@ -49,12 +73,12 @@ def calculate_otif(delivered_in_full_count: int, total_due_count: int) -> Option
 
 
 def calculate_oee(
-    planned_runtime_min: Optional[float],
-    downtime_min: Optional[float],
-    planned_qty: Optional[float],
-    actual_qty: Optional[float],
-    good_qty: Optional[float] = None,
-    scrap_qty: Optional[float] = None
+    planned_runtime_min: Any,
+    downtime_min: Any,
+    planned_qty: Any,
+    actual_qty: Any,
+    good_qty: Any = None,
+    scrap_qty: Any = None
 ) -> Dict[str, Optional[float]]:
     """
     Genel Ekipman Etkinliği (OEE) ve üç temel bileşenini deterministik olarak hesaplar:
@@ -63,24 +87,30 @@ def calculate_oee(
     3. Kalite (Quality %) = (Sağlam Mamul / Fiili Üretim) * 100
     OEE % = (Availability * Performance * Quality) / 10000
     """
-    if not planned_runtime_min or planned_runtime_min <= 0:
+    prt = _safe_float(planned_runtime_min)
+    dt = _safe_float(downtime_min) or 0.0
+    pq = _safe_float(planned_qty)
+    aq = _safe_float(actual_qty)
+    gq = _safe_float(good_qty)
+    sq = _safe_float(scrap_qty)
+
+    if not prt or prt <= 0:
         availability_pct = None
     else:
-        dt = downtime_min or 0.0
-        operating_time = max(0.0, planned_runtime_min - dt)
-        availability_pct = round((operating_time / planned_runtime_min) * 100.0, 2)
+        operating_time = max(0.0, prt - dt)
+        availability_pct = round((operating_time / prt) * 100.0, 2)
 
-    if not planned_qty or planned_qty <= 0 or actual_qty is None:
+    if not pq or pq <= 0 or aq is None:
         performance_pct = None
     else:
-        performance_pct = round((actual_qty / planned_qty) * 100.0, 2)
+        performance_pct = round((aq / pq) * 100.0, 2)
 
-    if not actual_qty or actual_qty <= 0:
+    if not aq or aq <= 0:
         quality_pct = None
     else:
-        actual_good = good_qty if good_qty is not None else (actual_qty - (scrap_qty or 0.0))
+        actual_good = gq if gq is not None else (aq - (sq or 0.0))
         actual_good = max(0.0, actual_good)
-        quality_pct = round((actual_good / actual_qty) * 100.0, 2)
+        quality_pct = round((actual_good / aq) * 100.0, 2)
 
     if availability_pct is not None and performance_pct is not None and quality_pct is not None:
         effective_perf = min(performance_pct, 120.0)
@@ -98,27 +128,31 @@ def calculate_oee(
 
 
 def calculate_recipe_variance(
-    standard_qty_per_unit: Optional[float],
-    actual_qty_per_unit: Optional[float],
-    total_produced_qty: Optional[float] = None
+    standard_qty_per_unit: Any,
+    actual_qty_per_unit: Any,
+    total_produced_qty: Any = None
 ) -> Dict[str, Any]:
     """
     Reçete ve standart sarfiyat sapma analizini gerçekleştirir.
     Formül: ((Fiili Sarfiyat - Standart Sarfiyat) / Standart Sarfiyat) * 100
     """
-    if standard_qty_per_unit is None or standard_qty_per_unit <= 0 or actual_qty_per_unit is None:
+    std = _safe_float(standard_qty_per_unit)
+    act = _safe_float(actual_qty_per_unit)
+    tot = _safe_float(total_produced_qty)
+
+    if std is None or std <= 0 or act is None:
         return {
-            "standard_per_unit": standard_qty_per_unit,
-            "actual_per_unit": actual_qty_per_unit,
+            "standard_per_unit": std,
+            "actual_per_unit": act,
             "variance_per_unit": None,
             "variance_pct": None,
             "total_excess_qty": None,
             "status": "NORMAL"
         }
 
-    diff = round(actual_qty_per_unit - standard_qty_per_unit, 4)
-    pct = round((diff / standard_qty_per_unit) * 100.0, 2)
-    total_excess = round(diff * (total_produced_qty or 1.0), 2) if total_produced_qty else None
+    diff = round(act - std, 4)
+    pct = round((diff / std) * 100.0, 2)
+    total_excess = round(diff * (tot or 1.0), 2) if tot else None
 
     if pct > 10.0:
         status = "CRITICAL"
@@ -130,8 +164,8 @@ def calculate_recipe_variance(
         status = "NORMAL"
 
     return {
-        "standard_per_unit": standard_qty_per_unit,
-        "actual_per_unit": actual_qty_per_unit,
+        "standard_per_unit": std,
+        "actual_per_unit": act,
         "variance_per_unit": diff,
         "variance_pct": pct,
         "total_excess_qty": total_excess,
@@ -176,10 +210,10 @@ def aggregate_production_metrics(records: List[Dict[str, Any]]) -> Dict[str, Any
         p_code = r.get("product_code") or "TANIMSIZ"
         p_name = r.get("product_name") or p_code
         
-        p_qty = r.get("planned_qty")
-        a_qty = r.get("actual_qty")
-        s_qty = r.get("scrap_qty")
-        g_qty = r.get("good_qty")
+        p_qty = _safe_float(r.get("planned_qty"))
+        a_qty = _safe_float(r.get("actual_qty"))
+        s_qty = _safe_float(r.get("scrap_qty"))
+        g_qty = _safe_float(r.get("good_qty"))
         
         if p_qty is not None:
             total_planned += p_qty
@@ -213,11 +247,11 @@ def aggregate_production_metrics(records: List[Dict[str, Any]]) -> Dict[str, Any
             by_machine[mach]["good_qty"] += g_qty
             by_shift[shf]["good_qty"] += g_qty
             
-        prt = r.get("planned_runtime_min")
+        prt = _safe_float(r.get("planned_runtime_min"))
         if prt is not None:
             total_planned_runtime += prt
             by_machine[mach]["planned_runtime_min"] += prt
-        art = r.get("actual_runtime_min")
+        art = _safe_float(r.get("actual_runtime_min"))
         if art is not None:
             total_actual_runtime += art
             by_machine[mach]["actual_runtime_min"] += art

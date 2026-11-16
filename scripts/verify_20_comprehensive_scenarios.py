@@ -15,7 +15,9 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from backend.app.models.base import Base, engine, SessionLocal
+from sqlalchemy.orm import sessionmaker
+from backend.app.models.base import Base
+from backend.app.core.test_safety import TestDatabaseGuard, SecurityViolationError
 from backend.app.models.retail import (
     RetailTenant, Branch, VatRate, ProductCategory, Product, ProductBatch,
     InventoryMovement, SalesTransaction, SalesItem, SalesItemBatchAllocation,
@@ -35,12 +37,23 @@ from backend.app.analytics.atomic_prep_service import execute_cutting_prep
 from backend.app.reporting.retail_briefing_generator import generate_retail_morning_briefing
 
 
-def verify_all_20_scenarios():
+def verify_all_20_scenarios(target_engine=None, target_session=None):
     print("=" * 80)
     print("SABAHBRIFINGIAI — 20 KAPSAMLI İŞLETME VE TEKNİK SENARYO DOĞRULAMASI")
     print("=" * 80)
 
-    db = SessionLocal()
+    owns_session = False
+    if target_session is not None and target_engine is not None:
+        TestDatabaseGuard.validate_test_database(target_engine)
+        db = target_session
+    else:
+        # İzole ve güvenli test veritabanı oluştur
+        test_engine, TestSessionLocal = TestDatabaseGuard.create_safe_test_engine()
+        from scripts.generate_comprehensive_test_package import generate_comprehensive_test_data
+        db = TestSessionLocal()
+        generate_comprehensive_test_data(target_engine=test_engine, target_session=db)
+        owns_session = True
+
     results = []
 
     ret_tenant = db.query(RetailTenant).filter_by(id="T-RET").first()
@@ -237,7 +250,8 @@ def verify_all_20_scenarios():
     db.commit()
 
     is_duplicate_blocked = False
-    sub_db = SessionLocal()
+    SubSessionMaker = sessionmaker(bind=db.get_bind())
+    sub_db = SubSessionMaker()
     try:
         # Farklı oturum üzerinden aynı primary key eklenmeye çalışılıyor
         evt2 = ProcessedEvent(event_uuid=duplicate_uuid, branch_id=kdk_br.id, sequence_no=2, event_type="ERP_SYNC")

@@ -147,12 +147,19 @@ def download_briefing_pdf(
 def sync_branch_events(
     request: SyncBatchRequest,
     tenant_id: str = Depends(get_current_tenant_id),
+    current_user: AuthenticatedUser = Depends(require_roles(["ADMIN", "MANAGER", "BRANCH_OPERATOR", "OPERATOR"])),
     db: Session = Depends(get_db)
 ):
     """
     Şube yerel SQLite outbox kuyruğundan gelen olayları işleyen idempotent uç nokta.
     Mükerrer gelen event_uuid'ler ikinci kez işletilmez.
     """
+    if current_user.branch_id and current_user.branch_id != request.branch_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Yetkisiz şube: Yalnızca yetkili olduğunuz şube ({current_user.branch_id}) için olay senkronize edebilirsiniz."
+        )
+
     branch = db.query(Branch).filter(Branch.id == request.branch_id, Branch.tenant_id == tenant_id).first()
     if not branch:
         raise HTTPException(
@@ -292,11 +299,12 @@ def sync_branch_events(
 def reconcile_sales_transaction(
     transaction_uuid: str,
     tenant_id: str = Depends(get_current_tenant_id),
-    current_user: AuthenticatedUser = Depends(require_roles(["ADMIN", "MANAGER"])),
+    current_user: AuthenticatedUser = Depends(require_roles(["ADMIN"])),
     db: Session = Depends(get_db)
 ):
     """
     Offline/tahmini olarak gelen PENDING satış kaydını merkezde doğrular ve SETTLED yapar.
+    Yalnızca ADMIN yetkisindeki yöneticiler tarafından yürütülebilir.
     """
     tx = db.query(SalesTransaction).filter(
         SalesTransaction.transaction_uuid == transaction_uuid,
@@ -315,7 +323,7 @@ def reconcile_sales_transaction(
 
     audit = AuditLog(
         tenant_id=tenant_id,
-        user_id=current_user.user_id,
+        user_id=current_user.id,
         action="TRANSACTION_RECONCILED",
         entity_type="SalesTransaction",
         entity_id=tx.id,
@@ -328,7 +336,8 @@ def reconcile_sales_transaction(
 
 @router.post("/upload/sales/preview")
 def upload_sales_preview(
-    file: UploadFile = File(...)
+    file: UploadFile = File(...),
+    current_user: AuthenticatedUser = Depends(require_roles(["ADMIN", "MANAGER", "OPERATOR"]))
 ):
     """Excel veya CSV satış dosyasını okur, sütunları eşler ve önizleme sunar."""
     suffix = Path(file.filename).suffix.lower()
@@ -352,9 +361,16 @@ def confirm_sales_upload(
     file: UploadFile = File(...),
     branch_id: str = Query(...),
     tenant_id: str = Depends(get_current_tenant_id),
+    current_user: AuthenticatedUser = Depends(require_roles(["ADMIN", "MANAGER", "OPERATOR"])),
     db: Session = Depends(get_db)
 ):
     """Önizlemesi onaylanan Excel/CSV dosyasını FEFO ile veritabanına işler."""
+    if current_user.branch_id and current_user.branch_id != branch_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Yetkisiz şube: Yalnızca yetkili olduğunuz şube ({current_user.branch_id}) için veri yükleyebilirsiniz."
+        )
+
     branch = db.query(Branch).filter(Branch.id == branch_id, Branch.tenant_id == tenant_id).first()
     if not branch:
         raise HTTPException(status_code=404, detail="Belirtilen şube bulunamadı veya işletmenize ait değil.")
@@ -371,7 +387,7 @@ def confirm_sales_upload(
             parsed_preview=parsed,
             tenant_id=tenant_id,
             branch_id=branch_id,
-            imported_by="api_user"
+            imported_by=current_user.username
         )
         return commit_res
     finally:
@@ -379,135 +395,64 @@ def confirm_sales_upload(
             tmp_path.unlink()
 
 
-@router.post("/sales/manual")
+@router.post("/sales/manual", deprecated=True)
 def create_manual_sale(
     req: ManualSaleTransactionRequest,
     tenant_id: str = Depends(get_current_tenant_id),
+    current_user: AuthenticatedUser = Depends(require_roles(["ADMIN", "MANAGER"])),
     db: Session = Depends(get_db)
 ):
-    """PySide6 veya Web arayüzünden tekil manuel satış fişi kaydeder."""
-    if req.tenant_id != tenant_id:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Farklı bir işletme adına satış oluşturulamaz."
+    """
+    SabahBrifingiAI bir POS veya satış kayıt programı DEĞİLDİR.
+    Manuel satış işlemi oluşturma kesin olarak devre dışı bırakılmıştır.
+    Satış verileri yalnızca mevcut ERP sisteminden veya Excel/CSV veri adaptörleri üzerinden
+    salt okunur analiz amacıyla içe aktarılabilir.
+    """
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail=(
+            "SabahBrifingiAI bir POS / satış yazılımı değildir. "
+            "Satış işlemleri yalnızca mevcut ERP sisteminden veya Excel/CSV aktarımından "
+            "salt okunur analiz amacıyla alınabilir. Manuel operasyonel satış oluşturma işlemi devre dışı bırakılmıştır."
         )
-
-    branch = db.query(Branch).filter(Branch.id == req.branch_id, Branch.tenant_id == tenant_id).first()
-    if not branch:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Şube bulunamadı veya işletmenize ait değil."
-        )
-    # Mükerrer kontrolü
-    existing = db.query(SalesTransaction).filter(
-        SalesTransaction.transaction_uuid == req.transaction_uuid
-    ).first()
-    if existing:
-        return {"status": "ALREADY_EXISTS", "transaction_id": existing.id}
-
-    tx_gross = Decimal("0.00")
-    tx_disc = Decimal("0.00")
-    for it in req.items:
-        g = UnitConverter.round_currency(it.quantity * it.unit_price_inc_vat)
-        tx_gross += g
-        tx_disc += it.discount_amount
-
-    tx_net = tx_gross - tx_disc
-    vat_rate = Decimal("0.0100")
-    vat_amount = UnitConverter.round_currency(tx_net * vat_rate)
-    net_ex_vat = tx_net - vat_amount
-
-    tx = SalesTransaction(
-        tenant_id=req.tenant_id,
-        branch_id=req.branch_id,
-        receipt_no=req.receipt_no,
-        transaction_uuid=req.transaction_uuid,
-        cashier_id=req.cashier_id,
-        transaction_time=datetime.utcnow(),
-        payment_method=req.payment_method,
-        gross_amount=tx_gross,
-        discount_amount=tx_disc,
-        net_amount_ex_vat=net_ex_vat,
-        vat_amount=vat_amount,
-        total_cost_amount=Decimal("0.00"),
-        status="COMPLETED",
-        data_source="MANUAL_ENTRY"
     )
-    db.add(tx)
-    db.flush()
-
-    total_cogs = Decimal("0.00")
-    for it in req.items:
-        line_gross = UnitConverter.round_currency(it.quantity * it.unit_price_inc_vat)
-        line_net = line_gross - it.discount_amount
-
-        item = SalesItem(
-            transaction_id=tx.id,
-            product_id=it.product_id,
-            quantity=it.quantity,
-            unit=it.unit,
-            unit_price_inc_vat=it.unit_price_inc_vat,
-            discount_amount=it.discount_amount,
-            net_amount_ex_vat=line_net,
-            vat_rate=vat_rate,
-            total_cost_amount=Decimal("0.00")
-        )
-        db.add(item)
-        db.flush()
-
-        # FEFO
-        allocs, cost, unalloc = allocate_sales_item_fefo(
-            db=db,
-            branch_id=req.branch_id,
-            product_id=it.product_id,
-            required_qty=it.quantity,
-            sales_item_id=item.id,
-            event_uuid=req.transaction_uuid,
-            sales_date=tx.transaction_time.date() if tx.transaction_time else None
-        )
-        item.total_cost_amount = cost
-        total_cogs += cost
-
-    tx.total_cost_amount = total_cogs
-    db.commit()
-
-    return {
-        "status": "COMPLETED",
-        "transaction_id": tx.id,
-        "receipt_no": tx.receipt_no,
-        "gross_amount": tx.gross_amount,
-        "net_amount_ex_vat": tx.net_amount_ex_vat,
-        "total_cost_amount": tx.total_cost_amount
-    }
 
 
 @router.post("/spoilage")
 def create_spoilage_record(
     req: SpoilageEntryRequest,
     tenant_id: str = Depends(get_current_tenant_id),
+    current_user: AuthenticatedUser = Depends(require_roles(["ADMIN", "MANAGER"])),
     db: Session = Depends(get_db)
 ):
-    """Tezgâh firesi veya SKT zayiatı kaydeder."""
+    """Tezgâh firesi veya SKT zayiatı analiz kaydını işler."""
     if req.tenant_id != tenant_id:
         raise HTTPException(status_code=403, detail="Farklı bir işletme adına fire kaydı oluşturulamaz.")
+
+    if current_user.branch_id and current_user.branch_id != req.branch_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Yetkisiz şube: Yalnızca yetkili olduğunuz şube ({current_user.branch_id}) için fire analizi verisi ekleyebilirsiniz."
+        )
 
     branch = db.query(Branch).filter(Branch.id == req.branch_id, Branch.tenant_id == tenant_id).first()
     if not branch:
         raise HTTPException(status_code=404, detail="Şube bulunamadı veya işletmenize ait değil.")
 
     loss = UnitConverter.round_currency(req.quantity * req.unit_cost)
+    notes = f"{req.notes or ''} [Analiz Kaydı: {current_user.username}]".strip()
     sp = SpoilageRecord(
         tenant_id=tenant_id,
         branch_id=req.branch_id,
         product_id=req.product_id,
         batch_id=req.batch_id,
-        recorded_by_user_id=req.recorded_by,
+        recorded_by_user_id=current_user.id,
         quantity=req.quantity,
         unit_cost=req.unit_cost,
         total_loss_amount=loss,
         reason=req.reason,
         is_prep_loss=False,
-        notes=req.notes
+        notes=notes
     )
     db.add(sp)
     db.commit()
@@ -518,11 +463,18 @@ def create_spoilage_record(
 def create_cutting_prep(
     req: CuttingPrepRequest,
     tenant_id: str = Depends(get_current_tenant_id),
+    current_user: AuthenticatedUser = Depends(require_roles(["ADMIN", "MANAGER"])),
     db: Session = Depends(get_db)
 ):
-    """Atomik kesim ve porsiyonlama işlemini çalıştırır."""
+    """Atomik kesim ve porsiyonlama hazırlık analizi işlemini çalıştırır."""
     if req.tenant_id != tenant_id:
         raise HTTPException(status_code=403, detail="Farklı bir işletme adına hazırlık kaydı oluşturulamaz.")
+
+    if current_user.branch_id and current_user.branch_id != req.branch_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Yetkisiz şube: Yalnızca yetkili olduğunuz şube ({current_user.branch_id}) için hazırlık analizi verisi ekleyebilirsiniz."
+        )
 
     branch = db.query(Branch).filter(Branch.id == req.branch_id, Branch.tenant_id == tenant_id).first()
     if not branch:
@@ -539,7 +491,7 @@ def create_cutting_prep(
             parent_consumed_qty=req.parent_consumed_qty,
             net_produced_qty=req.net_produced_qty,
             expiration_date=req.expiration_date,
-            operator_user_id=req.operator_user_id
+            operator_user_id=current_user.id
         )
         db.commit()
         return {

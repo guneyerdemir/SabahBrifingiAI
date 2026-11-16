@@ -1,8 +1,10 @@
 import uuid
+from decimal import Decimal
 from datetime import datetime, date
 from sqlalchemy import Column, String, Integer, Float, Date, DateTime, JSON, ForeignKey, Text
 from sqlalchemy.orm import relationship
 from backend.app.models.base import Base
+from backend.app.core.types import PreciseDecimal
 
 def generate_uuid() -> str:
     return str(uuid.uuid4())
@@ -55,13 +57,15 @@ class ProductionRecord(Base):
     product_code = Column(String(100), nullable=True, index=True)
     product_name = Column(String(255), nullable=True)
     
-    planned_qty = Column(Float, nullable=True) # Planlanan Üretim Adedi
-    actual_qty = Column(Float, nullable=True)  # Gerçekleşen Toplam Üretim Adedi
-    good_qty = Column(Float, nullable=True)    # Sağlam Ürün Adedi
-    scrap_qty = Column(Float, nullable=True)   # Fire Adedi
+    # PreciseDecimal: Miktar alanları için 3 basamak hassasiyet (14, 3)
+    planned_qty = Column(PreciseDecimal(14, 3), nullable=True) # Planlanan Üretim Adedi
+    actual_qty = Column(PreciseDecimal(14, 3), nullable=True)  # Gerçekleşen Toplam Üretim Adedi
+    good_qty = Column(PreciseDecimal(14, 3), nullable=True)    # Sağlam Ürün Adedi
+    scrap_qty = Column(PreciseDecimal(14, 3), nullable=True)   # Fire Adedi
     
-    planned_runtime_min = Column(Float, nullable=True) # Planlanan Çalışma Süresi (dk)
-    actual_runtime_min = Column(Float, nullable=True)  # Gerçekleşen Çalışma Süresi (dk)
+    # Süre alanları için kurumsal dakika hassasiyeti (10, 2)
+    planned_runtime_min = Column(PreciseDecimal(10, 2), nullable=True) # Planlanan Çalışma Süresi (dk)
+    actual_runtime_min = Column(PreciseDecimal(10, 2), nullable=True)  # Gerçekleşen Çalışma Süresi (dk)
     
     raw_extra = Column(JSON, default=dict)
     created_at = Column(DateTime, default=datetime.utcnow)
@@ -80,7 +84,7 @@ class DowntimeRecord(Base):
     machine_code = Column(String(100), nullable=False, index=True)
     category = Column(String(50), default="UNPLANNED") # PLANNED, UNPLANNED, BREAK, SETUP
     reason = Column(String(255), nullable=False) # Duruş Nedeni
-    duration_min = Column(Float, nullable=False)  # Duruş Süresi (dk)
+    duration_min = Column(PreciseDecimal(10, 2), nullable=False)  # Duruş Süresi (dk)
     root_cause_notes = Column(Text, nullable=True)
     
     created_at = Column(DateTime, default=datetime.utcnow)
@@ -97,8 +101,8 @@ class OrderRecord(Base):
     order_no = Column(String(100), nullable=False, index=True)
     customer_name = Column(String(255), nullable=True)
     product_code = Column(String(100), nullable=False)
-    order_qty = Column(Float, nullable=False)
-    delivered_qty = Column(Float, default=0.0)
+    order_qty = Column(PreciseDecimal(14, 3), nullable=False)
+    delivered_qty = Column(PreciseDecimal(14, 3), default=Decimal("0.000"))
     planned_delivery_date = Column(Date, nullable=False, index=True) # Termin Tarihi
     actual_delivery_date = Column(Date, nullable=True)
     status = Column(String(50), default="PENDING") # PENDING, DELIVERED, DELAYED, CANCELLED

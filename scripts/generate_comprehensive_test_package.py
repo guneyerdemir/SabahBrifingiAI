@@ -23,7 +23,8 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from backend.app.models.base import Base, engine, SessionLocal
+from backend.app.models.base import Base
+from backend.app.core.test_safety import TestDatabaseGuard, SecurityViolationError
 from backend.app.models.retail import (
     RetailTenant, Branch, VatRate, ProductCategory, Product, ProductBatch,
     InventoryMovement, SalesTransaction, SalesItem, SalesItemBatchAllocation,
@@ -43,24 +44,17 @@ RAW_DIR = ROOT / "data" / "test_data" / "raw"
 TRANSFORMED_DIR.mkdir(parents=True, exist_ok=True)
 
 
-def check_test_environment_safety():
-    """Gerçek müşteri veritabanını test verisi üretimi veya silinmesinden korur."""
-    is_test_env = (
-        os.getenv("SABAH_ENV") == "test"
-        or "--force-test-env" in sys.argv
-        or os.getenv("PYTEST_CURRENT_TEST") is not None
-    )
-    if not is_test_env:
-        print("\n" + "="*80)
-        print("🚨 GÜVENLİK ENGELİ: Test Veri Üreticisi Reddedildi!")
-        print("Test veri paketi üreticisi yalnızca TEST ortamında çalışabilir.")
-        print("Canlı müşteri veritabanının (Production DB) kazara ezilmesini önlemek amacıyla")
-        print("çalışma durduruldu.")
-        print("\nÇalıştırmak için lütfen test ortamını doğrulayınız:")
-        print("  PowerShell: $env:SABAH_ENV='test'; .venv\\Scripts\\python scripts\\generate_comprehensive_test_package.py")
-        print("  veya:       .venv\\Scripts\\python scripts\\generate_comprehensive_test_package.py --force-test-env")
-        print("="*80 + "\n")
-        raise PermissionError("GÜVENLİK İHLALİ: Test üreticisi yalnızca TEST ortamında çalıştırılabilir (SABAH_ENV=test).")
+def check_test_environment_safety(target_engine=None):
+    """
+    Gerçek müşteri veritabanını test verisi üretimi veya silinmesinden korur.
+    --force-test-env gibi bypass bayrakları kabul edilmez; katı güvenlik denetimi uygulanır.
+    """
+    if target_engine is None:
+        raise SecurityViolationError(
+            "GÜVENLİK İHLALİ: Test veri üretimi için açıkça tanımlanmış ve güvenliği doğrulanmış "
+            "bir target_engine iletilmelidir."
+        )
+    TestDatabaseGuard.validate_test_database(target_engine)
 
 
 def load_ai4i_patterns():
@@ -100,15 +94,14 @@ def load_ai4i_patterns():
     return patterns
 
 
-def generate_comprehensive_test_data(target_engine=None, target_session=None):
-    check_test_environment_safety()
+def generate_comprehensive_test_data(target_engine, target_session):
+    check_test_environment_safety(target_engine)
     print("=" * 80)
     print("SABAHBRIFINGIAI — TAM TEST VERİ PAKETİ ÜRETİMİ")
     print("=" * 80)
 
-    active_engine = target_engine if target_engine is not None else engine
-    Base.metadata.create_all(bind=active_engine)
-    db = target_session if target_session is not None else SessionLocal()
+    Base.metadata.create_all(bind=target_engine)
+    db = target_session
 
     today = date.today()
     ref_date = today - timedelta(days=1)  # Dünkü operasyon
@@ -271,14 +264,27 @@ def generate_comprehensive_test_data(target_engine=None, target_session=None):
         # =========================================================================
         print("\n[4/5] Şarküteri Partileri, FEFO, Satış ve Fire Kayıtları Üretiliyor...")
         
-        # Temiz başlangıç
-        db.query(SalesItemBatchAllocation).delete()
-        db.query(SalesItem).delete()
-        db.query(SalesTransaction).delete()
-        db.query(SpoilageRecord).delete()
-        db.query(CuttingAndPrepLog).delete()
-        db.query(InventoryMovement).delete()
-        db.query(ProductBatch).filter(ProductBatch.tenant_id.in_([ret_tenant.id, other_tenant.id])).delete()
+        # Temiz başlangıç — Yalnızca onaylı test kiracılarının kayıtları silinir!
+        test_ret_ids = [ret_tenant.id, other_tenant.id]
+        for tid in test_ret_ids:
+            TestDatabaseGuard.assert_tenant_is_test(tid)
+
+        test_tx_ids = [t[0] for t in db.query(SalesTransaction.id).filter(SalesTransaction.tenant_id.in_(test_ret_ids)).all()]
+        if test_tx_ids:
+            test_item_ids = [i[0] for i in db.query(SalesItem.id).filter(SalesItem.transaction_id.in_(test_tx_ids)).all()]
+            if test_item_ids:
+                db.query(SalesItemBatchAllocation).filter(SalesItemBatchAllocation.sales_item_id.in_(test_item_ids)).delete(synchronize_session=False)
+            db.query(SalesItem).filter(SalesItem.transaction_id.in_(test_tx_ids)).delete(synchronize_session=False)
+            db.query(SalesTransaction).filter(SalesTransaction.id.in_(test_tx_ids)).delete(synchronize_session=False)
+
+        test_batch_ids = [b[0] for b in db.query(ProductBatch.id).filter(ProductBatch.tenant_id.in_(test_ret_ids)).all()]
+        if test_batch_ids:
+            db.query(SalesItemBatchAllocation).filter(SalesItemBatchAllocation.batch_id.in_(test_batch_ids)).delete(synchronize_session=False)
+
+        db.query(SpoilageRecord).filter(SpoilageRecord.tenant_id.in_(test_ret_ids)).delete(synchronize_session=False)
+        db.query(CuttingAndPrepLog).filter(CuttingAndPrepLog.tenant_id.in_(test_ret_ids)).delete(synchronize_session=False)
+        db.query(InventoryMovement).filter(InventoryMovement.tenant_id.in_(test_ret_ids)).delete(synchronize_session=False)
+        db.query(ProductBatch).filter(ProductBatch.tenant_id.in_(test_ret_ids)).delete(synchronize_session=False)
         db.commit()
 
         kdk_id = branches["KADIKOY"].id
@@ -596,11 +602,12 @@ def generate_comprehensive_test_data(target_engine=None, target_session=None):
         # =========================================================================
         print("\n[5/5] Üretim Verileri, AI4I Makine Duruşları ve Siparişler Yapılandırılıyor...")
         
-        # Temiz başlangıç
-        db.query(DowntimeRecord).filter(DowntimeRecord.tenant_id == mfg_tenant.id).delete()
-        db.query(ProductionRecord).filter(ProductionRecord.tenant_id == mfg_tenant.id).delete()
-        db.query(OrderRecord).filter(OrderRecord.tenant_id == mfg_tenant.id).delete()
-        db.query(UploadBatch).filter(UploadBatch.tenant_id == mfg_tenant.id).delete()
+        # Temiz başlangıç — Yalnızca onaylı test kiracısı (T-MFG) temizlenir
+        TestDatabaseGuard.assert_tenant_is_test(mfg_tenant.id)
+        db.query(DowntimeRecord).filter(DowntimeRecord.tenant_id == mfg_tenant.id).delete(synchronize_session=False)
+        db.query(ProductionRecord).filter(ProductionRecord.tenant_id == mfg_tenant.id).delete(synchronize_session=False)
+        db.query(OrderRecord).filter(OrderRecord.tenant_id == mfg_tenant.id).delete(synchronize_session=False)
+        db.query(UploadBatch).filter(UploadBatch.tenant_id == mfg_tenant.id).delete(synchronize_session=False)
         db.commit()
 
         ubatch = UploadBatch(
@@ -820,4 +827,27 @@ def generate_comprehensive_test_data(target_engine=None, target_session=None):
 
 
 if __name__ == "__main__":
-    generate_comprehensive_test_data()
+    import argparse
+    parser = argparse.ArgumentParser(description="SabahBrifingiAI — Tam Test Veri Paketi Üreticisi")
+    parser.add_argument(
+        "--db-path",
+        default=None,
+        help="Test veritabanı dosya yolu (Varsayılan: In-Memory SQLite). Örn: data/test_data/sabah_test.db"
+    )
+    args = parser.parse_args()
+
+    # Ortam değişkeni zorunluluğu: SABAH_ENV=test olmalıdır
+    if os.getenv("SABAH_ENV") != "test":
+        print("\n" + "=" * 80)
+        print("🚨 GÜVENLİK ENGELİ: Test Veri Üreticisi Reddedildi!")
+        print("Bu araç yalnızca test ortamında çalıştırılabilir (SABAH_ENV=test).")
+        print("Üretim veya geliştirme ortamında çalıştırılması kesinlikle engellenmiştir.")
+        print("\nÇalıştırmak için lütfen test ortam değişkenini belirleyiniz:")
+        print("  PowerShell: $env:SABAH_ENV='test'; .venv\\Scripts\\python scripts\\generate_comprehensive_test_package.py")
+        print("=" * 80 + "\n")
+        sys.exit(1)
+
+    target_path = args.db_path or str(ROOT / "data" / "test_data" / "sabah_test.db")
+    test_engine, TestSessionLocal = TestDatabaseGuard.create_safe_test_engine(db_path=target_path)
+    test_session = TestSessionLocal()
+    generate_comprehensive_test_data(target_engine=test_engine, target_session=test_session)

@@ -39,6 +39,11 @@ class AuthenticatedUser(BaseModel):
     role: str
     branch_id: Optional[str] = None
 
+    @property
+    def user_id(self) -> str:
+        """current_user.user_id ve AuthenticatedUser.id arasındaki uyuşmazlığı gideren uyumluluk özelliği."""
+        return self.id
+
 
 def hash_password(password: str) -> str:
     """PBKDF2-HMAC-SHA256 ile güvenli parola özeti ve tuz üretir."""
@@ -229,9 +234,13 @@ def get_current_tenant_id(
 
 
 def require_roles(allowed_roles: List[str]):
-    """Rol tabanlı erişim kontrol bağımlılığı üretir."""
+    """Rol tabanlı erişim kontrol bağımlılığı üretir. OWNER her zaman ADMIN ve MANAGER yetkilerini kapsar."""
+    effective_roles = set(allowed_roles)
+    if "ADMIN" in effective_roles or "MANAGER" in effective_roles:
+        effective_roles.add("OWNER")
+
     def role_checker(current_user: AuthenticatedUser = Depends(get_current_user)):
-        if current_user.role not in allowed_roles:
+        if current_user.role not in effective_roles:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=f"Bu işlem için yetkiniz yetersizdir. Gerekli Roller: {', '.join(allowed_roles)}"

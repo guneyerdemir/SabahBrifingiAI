@@ -73,6 +73,8 @@ def generate_retail_morning_briefing(
                 "branch_code": branch.code,
                 "branch_name": branch.name,
                 "city": branch.city,
+                "target_turnover": branch.target_daily_turnover,
+                "target_turnover_formatted": UnitConverter.format_currency_tr(branch.target_daily_turnover),
                 "last_sync_at": last_sync.isoformat() if last_sync else None,
                 "status": "EKSIK_VERI",
                 "message": f"{branch.name}: Veri akışı gecikti / dün için veri iletilmedi."
@@ -89,7 +91,10 @@ def generate_retail_morning_briefing(
         kpi["branch_name"] = branch.name
         kpi["branch_code"] = branch.code
         kpi["target_turnover"] = target_turnover
+        kpi["target_turnover_formatted"] = UnitConverter.format_currency_tr(target_turnover)
         kpi["attainment_pct"] = attainment_pct
+        kpi["transaction_count"] = kpi.get("receipt_count", 0)
+        kpi["average_transaction_amount"] = kpi.get("average_basket_size", Decimal("0.00"))
         kpi["status"] = "GUNCEL"
 
         branch_summaries.append(kpi)
@@ -118,6 +123,14 @@ def generate_retail_morning_briefing(
 
     chain_avg_basket = (chain_gross / Decimal(str(chain_receipts))) if chain_receipts > 0 else Decimal("0.00")
     chain_avg_basket = UnitConverter.round_currency(chain_avg_basket)
+
+    reported_chain_target = sum((b["target_turnover"] for b in branch_summaries), Decimal("0.00"))
+    total_chain_target = sum((b.target_daily_turnover for b in all_branches), Decimal("0.00"))
+    chain_attainment_pct = (
+        UnitConverter.round_currency((chain_gross / reported_chain_target * Decimal("100.00")))
+        if reported_chain_target > Decimal("0.00")
+        else Decimal("0.00")
+    )
 
     # 3. Şube Karşılaştırma Sıralaması (Ciro ve Operasyonel Kârlılığa Göre)
     ranked_by_turnover = sorted(branch_summaries, key=lambda x: x["gross_turnover"], reverse=True)
@@ -207,7 +220,7 @@ def generate_retail_morning_briefing(
             "affected_entity": u["branch_name"],
             "problem": f"Günlük ciro hedefin gerisinde kalmıştır (Gerçekleşme: %{u['attainment_pct']}).",
             "impact": "Aylık şube bütçesinin gerisinde kalınma riski.",
-            "action": "Günün yoğun saatlerindeki kasa trafiği ve stok bulunurluğu incelenmelidir.",
+            "action": "Günün yoğun saatlerindeki müşteri/işlem trafiği ve reyon bulunurluğu incelenmelidir.",
             "responsible_role": "Şube Müdürü"
         })
 
@@ -223,10 +236,23 @@ def generate_retail_morning_briefing(
         # Zincir Yönetim Özeti
         "chain_summary": {
             "gross_turnover": chain_gross,
+            "gross_turnover_formatted": UnitConverter.format_currency_tr(chain_gross),
+            "target_turnover": reported_chain_target,
+            "target_turnover_formatted": UnitConverter.format_currency_tr(reported_chain_target),
+            "reported_target_turnover": reported_chain_target,
+            "reported_target_turnover_formatted": UnitConverter.format_currency_tr(reported_chain_target),
+            "total_chain_target": total_chain_target,
+            "total_chain_target_formatted": UnitConverter.format_currency_tr(total_chain_target),
+            "attainment_pct": chain_attainment_pct,
             "net_sales_ex_vat": chain_net,
+            "net_sales_ex_vat_formatted": UnitConverter.format_currency_tr(chain_net),
             "vat_amount": chain_vat,
             "cogs_fefo": chain_cogs,
+            # Standart Karar Destek Metrikleri:
+            "transaction_count": chain_receipts,
             "receipt_count": chain_receipts,
+            "average_transaction_amount": chain_avg_basket,
+            "average_transaction_amount_formatted": UnitConverter.format_currency_tr(chain_avg_basket),
             "average_basket_size": chain_avg_basket,
             "sales_gross_profit": chain_sales_profit,
             "sales_gross_margin_pct": chain_sales_margin_pct,

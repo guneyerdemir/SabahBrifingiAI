@@ -1,19 +1,30 @@
 """
 Sabah Brifingi AI — ERP Tabanlı Veri Adaptörü Temel Sınıfı
+Kurumsal ERP sistemlerine %100 Salt Okunur (Read-Only) erişim sağlar.
 """
+import logging
 from abc import abstractmethod
+from contextlib import contextmanager
 from typing import Dict, Any, List, Optional
 from datetime import date
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
 
 from backend.app.adapters.base import BaseDataSourceAdapter
-from backend.app.adapters.erp.security import validate_read_only_query, ErpSecurityViolation
+from backend.app.adapters.erp.security import (
+    validate_read_only_query,
+    validate_view_identifier,
+    enforce_connection_read_only,
+    mask_connection_string,
+    ErpSecurityViolation
+)
+
+logger = logging.getLogger("sabahbrifingi.erp.audit")
 
 
 class BaseErpAdapter(BaseDataSourceAdapter):
     """
-    Tüm ERP ve SQL Görünümü (View) adaptörleri için soyut temel sınıf.
+    Tüm ERP ve SQL Görünümü (View) adaptörleri için güvenli soyut temel sınıf.
     """
     def __init__(
         self,
@@ -21,13 +32,16 @@ class BaseErpAdapter(BaseDataSourceAdapter):
         production_view: str = "vw_SabahBrifingi_Uretim",
         downtime_view: str = "vw_SabahBrifingi_Duruslar",
         orders_view: str = "vw_SabahBrifingi_Siparisler",
-        pool_timeout: int = 15
+        pool_timeout: int = 15,
+        read_only_enforced: bool = True
     ):
         self.connection_string = connection_string
-        self.production_view = production_view
-        self.downtime_view = downtime_view
-        self.orders_view = orders_view
+        # SQL Injection engeli için View adlarını doğrula
+        self.production_view = validate_view_identifier(production_view)
+        self.downtime_view = validate_view_identifier(downtime_view)
+        self.orders_view = validate_view_identifier(orders_view)
         self.pool_timeout = pool_timeout
+        self.read_only_enforced = read_only_enforced
         self._engine: Optional[Engine] = None
 
     @property
@@ -36,26 +50,52 @@ class BaseErpAdapter(BaseDataSourceAdapter):
             engine_kwargs: Dict[str, Any] = {"echo": False}
             if self.connection_string.startswith("sqlite"):
                 from sqlalchemy.pool import StaticPool
-                engine_kwargs["connect_args"] = {"check_same_thread": False}
+                engine_kwargs["connect_args"] = {
+                    "check_same_thread": False,
+                    "timeout": self.pool_timeout
+                }
                 if ":memory:" in self.connection_string:
                     engine_kwargs["poolclass"] = StaticPool
             else:
                 engine_kwargs["pool_timeout"] = self.pool_timeout
+                engine_kwargs["pool_size"] = 5
+                engine_kwargs["max_overflow"] = 2
                 engine_kwargs["pool_pre_ping"] = True
             self._engine = create_engine(self.connection_string, **engine_kwargs)
         return self._engine
 
+    @contextmanager
+    def get_read_only_connection(self):
+        """
+        ERP veritabanına güvenli, salt okunur (read-only) ve zaman aşımı korumalı bağlantı açar.
+        """
+        with self.engine.connect() as conn:
+            if self.read_only_enforced and not self.connection_string.startswith("sqlite"):
+                enforce_connection_read_only(conn, self.engine.dialect.name)
+            # Sorgu seviyesinde zaman aşımı koruması
+            conn_with_opts = conn.execution_options(timeout=self.pool_timeout)
+            yield conn_with_opts
+
     def test_connection(self) -> Dict[str, Any]:
         """ERP veritabanı bağlantısını ve temel sorgu yetkisini test eder."""
         try:
-            with self.engine.connect() as conn:
+            with self.get_read_only_connection() as conn:
                 res = conn.execute(text("SELECT 1 AS is_alive")).scalar()
+                logger.info(
+                    "ERP Bağlantı testi başarılı. Kaynak: %s",
+                    mask_connection_string(self.connection_string)
+                )
                 return {
                     "success": True,
                     "message": "ERP veritabanına başarıyla bağlanıldı (Salt Okunur).",
                     "code": 200
                 }
         except Exception as e:
+            logger.warning(
+                "ERP Bağlantı testi başarısız: %s. Kaynak: %s",
+                str(e),
+                mask_connection_string(self.connection_string)
+            )
             return {
                 "success": False,
                 "message": f"ERP bağlantı hatası: {str(e)}",
@@ -69,7 +109,7 @@ class BaseErpAdapter(BaseDataSourceAdapter):
             query_str = f"SELECT * FROM {view_name} WHERE 1=0"
             try:
                 validate_read_only_query(query_str)
-                with self.engine.connect() as conn:
+                with self.get_read_only_connection() as conn:
                     result = conn.execute(text(query_str))
                     columns = list(result.keys())
                     views_status[view_name] = {
@@ -116,9 +156,17 @@ class BaseErpAdapter(BaseDataSourceAdapter):
             WHERE Tarih = :target_date
         """
         validate_read_only_query(query_str)
-        with self.engine.connect() as conn:
+        with self.get_read_only_connection() as conn:
             rows = conn.execute(text(query_str), {"target_date": target_date.strftime("%Y-%m-%d")}).mappings().all()
-            return [dict(r) for r in rows]
+            results = [dict(r) for r in rows]
+            logger.info(
+                "ERP Üretim verisi okundu: view=%s, tarih=%s, kayıt_sayısı=%d, hedef=%s",
+                self.production_view,
+                target_date.strftime("%Y-%m-%d"),
+                len(results),
+                mask_connection_string(self.connection_string)
+            )
+            return results
 
     def extract_downtime_view(self, target_date: date) -> List[Dict[str, Any]]:
         """Duruş verilerini çeker."""
@@ -135,9 +183,17 @@ class BaseErpAdapter(BaseDataSourceAdapter):
             WHERE Tarih = :target_date
         """
         validate_read_only_query(query_str)
-        with self.engine.connect() as conn:
+        with self.get_read_only_connection() as conn:
             rows = conn.execute(text(query_str), {"target_date": target_date.strftime("%Y-%m-%d")}).mappings().all()
-            return [dict(r) for r in rows]
+            results = [dict(r) for r in rows]
+            logger.info(
+                "ERP Duruş verisi okundu: view=%s, tarih=%s, kayıt_sayısı=%d, hedef=%s",
+                self.downtime_view,
+                target_date.strftime("%Y-%m-%d"),
+                len(results),
+                mask_connection_string(self.connection_string)
+            )
+            return results
 
     def extract_orders_view(self, target_date: date) -> List[Dict[str, Any]]:
         """Sipariş ve sevkiyat verilerini çeker."""
@@ -153,9 +209,16 @@ class BaseErpAdapter(BaseDataSourceAdapter):
             FROM {self.orders_view}
         """
         validate_read_only_query(query_str)
-        with self.engine.connect() as conn:
+        with self.get_read_only_connection() as conn:
             rows = conn.execute(text(query_str)).mappings().all()
-            return [dict(r) for r in rows]
+            results = [dict(r) for r in rows]
+            logger.info(
+                "ERP Sipariş verisi okundu: view=%s, kayıt_sayısı=%d, hedef=%s",
+                self.orders_view,
+                len(results),
+                mask_connection_string(self.connection_string)
+            )
+            return results
 
     def extract_all(self, target_date: date) -> Dict[str, Any]:
         """Tüm ERP görünümlerinden hedef gün verilerini toplayıp standardize eder."""

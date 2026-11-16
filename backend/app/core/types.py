@@ -151,3 +151,32 @@ class UnitConverter:
     def round_unit_cost(cls, val: Decimal) -> Decimal:
         """Birim maliyet düzeyinde hassas yuvarlama (4 basamak: 0.0001)."""
         return val.quantize(cls.COST_EXP, rounding=ROUND_HALF_UP)
+
+    @classmethod
+    def format_currency_tr(cls, val: Union[Decimal, float, int, str, None]) -> str:
+        """
+        Türk Lirası para birimi gösterim standardı: '70.000,00 TL'
+        Nokta binlik ayracı, virgül ondalık ayracı olarak biçimlendirilir.
+        """
+        if val is None:
+            return "0,00 TL"
+        dec = cls.to_decimal(val)
+        rounded = cls.round_currency(dec)
+        formatted = f"{rounded:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+        return f"{formatted} TL"
+
+    @classmethod
+    def format_number_tr(cls, val: Union[Decimal, float, int, str, None], decimals: int = 2) -> str:
+        """
+        Türkçe sayı gösterimi standardı (örn: '1.250,50' veya '40.000').
+        """
+        if val is None:
+            return "0"
+        dec = cls.to_decimal(val)
+        if decimals == 0:
+            formatted = f"{int(round(dec)):,}".replace(",", ".")
+        else:
+            exp = Decimal("10") ** -decimals
+            quantized = dec.quantize(exp, rounding=ROUND_HALF_UP)
+            formatted = f"{quantized:,.{decimals}f}".replace(",", "X").replace(".", ",").replace("X", ".")
+        return formatted

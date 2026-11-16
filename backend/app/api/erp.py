@@ -8,6 +8,7 @@ from datetime import date
 from sqlalchemy.orm import Session
 
 from backend.app.models.base import get_db
+from backend.app.core.auth import require_roles, AuthenticatedUser
 from backend.app.core.scheduler import automation_scheduler
 from backend.app.adapters.erp.implementations import (
     LogoErpAdapter,
@@ -70,7 +71,10 @@ def get_adapter(dto: ErpConnectionDto):
 
 
 @router.post("/test-connection")
-def test_erp_connection(dto: ErpConnectionDto):
+def test_erp_connection(
+    dto: ErpConnectionDto,
+    current_user: AuthenticatedUser = Depends(require_roles(["ADMIN", "MANAGER"]))
+):
     """ERP veritabanı bağlantısını ve salt okunur erişimi test eder."""
     try:
         adapter = get_adapter(dto)
@@ -81,7 +85,10 @@ def test_erp_connection(dto: ErpConnectionDto):
 
 
 @router.post("/inspect")
-def inspect_erp_views(dto: ErpConnectionDto):
+def inspect_erp_views(
+    dto: ErpConnectionDto,
+    current_user: AuthenticatedUser = Depends(require_roles(["ADMIN", "MANAGER"]))
+):
     """ERP'deki Sabah Brifingi SQL görünümlerinin varlığını ve şemasını kontrol eder."""
     try:
         adapter = get_adapter(dto)
@@ -91,7 +98,11 @@ def inspect_erp_views(dto: ErpConnectionDto):
 
 
 @router.post("/sync")
-def sync_erp_data(dto: ErpSyncDto, db: Session = Depends(get_db)):
+def sync_erp_data(
+    dto: ErpSyncDto,
+    current_user: AuthenticatedUser = Depends(require_roles(["ADMIN", "MANAGER"])),
+    db: Session = Depends(get_db)
+):
     """Belirtilen günün verilerini ERP'den manuel olarak çekip yerel veritabanına aktarır."""
     try:
         d = date.fromisoformat(dto.target_date)

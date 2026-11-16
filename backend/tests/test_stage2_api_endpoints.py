@@ -1,8 +1,21 @@
 import pytest
 from fastapi.testclient import TestClient
 from backend.app.main import app
+from backend.app.core.auth import get_current_user, AuthenticatedUser
 
 client = TestClient(app)
+
+@pytest.fixture(autouse=True)
+def setup_auth_override():
+    app.dependency_overrides[get_current_user] = lambda: AuthenticatedUser(
+        id="USR-TEST-ADMIN",
+        tenant_id="T-RET",
+        username="admin",
+        full_name="Admin",
+        role="ADMIN"
+    )
+    yield
+    app.dependency_overrides.pop(get_current_user, None)
 
 
 def test_calendar_endpoints():
