@@ -8,13 +8,14 @@ from sqlalchemy.orm import Session
 
 from backend.app.models.base import get_db
 from backend.app.models.settings import SystemSetting
+from backend.app.core.auth import require_roles
 from backend.app.analytics.calendar_manager import (
     calendar_manager,
     CalendarSettings,
     ShiftDefinition,
 )
 
-router = APIRouter(prefix="/calendar", tags=["Calendar & Shifts"])
+router = APIRouter(prefix="/calendar", tags=["Calendar & Shifts"], dependencies=[Depends(require_roles(["ADMIN"]))])
 
 
 @router.get("/config", response_model=CalendarSettings)

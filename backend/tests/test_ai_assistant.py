@@ -2,6 +2,7 @@ import pytest
 from fastapi.testclient import TestClient
 from backend.app.main import app
 from backend.app.reporting.ai_assistant import generate_internal_nlg_narrative, generate_ai_narrative
+from backend.app.core.config import settings
 
 client = TestClient(app)
 
@@ -54,7 +55,8 @@ def test_ai_narrative_fallback_guarantee():
     assert "5,000" in narrative
 
 
-def test_settings_ai_persistence():
+def test_settings_ai_persistence(monkeypatch):
+    monkeypatch.setattr(settings, "ENVIRONMENT", "development")
     # Ayarları kaydet
     payload = {
         "min_attainment_pct": 82.0,
@@ -73,10 +75,12 @@ def test_settings_ai_persistence():
     assert res.status_code == 200
     data = res.json()
     assert data["ai_provider"] == "INTERNAL"
-    assert data["openai_api_key"] == "sk-testkey123"
+    assert data["openai_api_key"] is None
+    assert settings.OPENAI_API_KEY == "sk-testkey123"
 
     # Geri oku
     get_res = client.get("/api/settings/thresholds")
     assert get_res.status_code == 200
     assert get_res.json()["ai_provider"] == "INTERNAL"
     assert get_res.json()["ai_enabled"] is True
+    assert get_res.json()["openai_api_key"] is None

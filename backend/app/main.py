@@ -21,9 +21,9 @@ from backend.app.core.scheduler import automation_scheduler
 from backend.app.reporting.email_dispatcher import email_dispatcher, SmtpSettings
 from backend.app.analytics.calendar_manager import calendar_manager, CalendarSettings
 
-# Veritabanı tablolarını yerel/geliştirme ortamında veya ilk kurulumda güvenli başlat
-if settings.ENVIRONMENT in ("development", "test") or not (settings.STORAGE_DIR / "sabah_brifingi.db").exists():
-    Base.metadata.create_all(bind=engine)
+# Eksik tabloları her başlangıçta idempotent biçimde oluştur. Mevcut sütunlar
+# için şema değişiklikleri Alembic migration'larıyla yapılmalıdır.
+Base.metadata.create_all(bind=engine)
 
 
 

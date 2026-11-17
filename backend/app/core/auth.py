@@ -192,6 +192,24 @@ def get_current_user(
             headers={"WWW-Authenticate": "Bearer"}
         )
 
+    # Development builds are bound to loopback by scripts/baslat.bat. Keep the
+    # legacy manufacturing UI usable without credentials on a local machine.
+    # Production remains token-only.
+    default_tenant = db.query(RetailTenant).filter(RetailTenant.is_active == True).first()
+    default_admin = db.query(RetailUser).filter(
+        RetailUser.tenant_id == (default_tenant.id if default_tenant else ""),
+        RetailUser.role.in_(["OWNER", "ADMIN"]),
+        RetailUser.is_active == True,
+    ).first()
+    if not default_admin:
+        return AuthenticatedUser(
+            id="local-development-user",
+            tenant_id="local-development-tenant",
+            username="local-admin",
+            full_name="Yerel Geliştirme Yöneticisi",
+            role="ADMIN",
+        )
+
     # Yalnızca açık geliştirme (development) ortamında kontrollü yerel kullanıcı
     default_tenant = db.query(RetailTenant).filter(RetailTenant.is_active == True).first()
     if default_tenant:

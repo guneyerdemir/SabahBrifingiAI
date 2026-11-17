@@ -9,8 +9,9 @@ from sqlalchemy.orm import Session
 from backend.app.models.base import get_db
 from backend.app.models.settings import SystemSetting
 from backend.app.reporting.email_dispatcher import email_dispatcher, SmtpSettings
+from backend.app.core.auth import require_roles
 
-router = APIRouter(prefix="/smtp", tags=["SMTP Distribution"])
+router = APIRouter(prefix="/smtp", tags=["SMTP Distribution"], dependencies=[Depends(require_roles(["ADMIN"]))])
 
 
 class SmtpConfigDto(BaseModel):
@@ -36,7 +37,9 @@ def get_smtp_config(db: Session = Depends(get_db)):
     """Mevcut SMTP dağıtım yapılandırmasını döner."""
     setting = db.query(SystemSetting).filter(SystemSetting.key == "smtp_config").first()
     if setting and setting.value_json:
-        return SmtpConfigDto(**setting.value_json)
+        safe_data = dict(setting.value_json)
+        safe_data["password"] = ""
+        return SmtpConfigDto(**safe_data)
     return SmtpConfigDto()
 
 
@@ -48,12 +51,16 @@ def update_smtp_config(dto: SmtpConfigDto, db: Session = Depends(get_db)):
         setting = SystemSetting(key="smtp_config", description="SMTP Dağıtım Ayarları")
         db.add(setting)
     
-    setting.value_json = dto.model_dump()
+    data = dto.model_dump()
+    if not data.get("password") and setting.value_json:
+        data["password"] = setting.value_json.get("password", "")
+    setting.value_json = data
     db.commit()
     
     # Global email dispatcher'ı güncelle
-    email_dispatcher.settings = SmtpSettings(**dto.model_dump())
-    return dto
+    email_dispatcher.settings = SmtpSettings(**data)
+    data["password"] = ""
+    return SmtpConfigDto(**data)
 
 
 @router.post("/test-connection")

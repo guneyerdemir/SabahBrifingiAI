@@ -1,5 +1,6 @@
 import os
 import shutil
+import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, Any, List
@@ -33,10 +34,19 @@ async def inspect_uploaded_file(
     if suffix not in [".xlsx", ".xls", ".csv", ".txt"]:
         raise HTTPException(status_code=400, detail="Yalnızca .xlsx, .xls veya .csv dosyaları desteklenir.")
         
-    temp_path = UPLOAD_TEMP_DIR / f"{datetime.utcnow().strftime('%Y%m%d%H%M%S')}_{clean_name}"
-    
-    with open(temp_path, "wb") as buffer:
-        shutil.copyfileobj(file.file, buffer)
+    temp_path = UPLOAD_TEMP_DIR / f"{uuid.uuid4().hex}_{clean_name}"
+    max_bytes = settings.MAX_UPLOAD_SIZE_MB * 1024 * 1024
+    total_bytes = 0
+    try:
+        with open(temp_path, "wb") as buffer:
+            while chunk := file.file.read(1024 * 1024):
+                total_bytes += len(chunk)
+                if total_bytes > max_bytes:
+                    raise HTTPException(status_code=413, detail=f"Dosya boyutu {settings.MAX_UPLOAD_SIZE_MB} MB sınırını aşıyor.")
+                buffer.write(chunk)
+    except Exception:
+        temp_path.unlink(missing_ok=True)
+        raise
         
     try:
         adapter = ExcelAdapter(str(temp_path))
@@ -76,8 +86,11 @@ async def confirm_and_import_data(
     file_hash = adapter.file_hash
     
     # 1. Varsayılan Tenant kontrolü
-    tenant = db.query(Tenant).first()
-    if not tenant:
+    tenants = db.query(Tenant).order_by(Tenant.id).limit(2).all()
+    if len(tenants) > 1:
+        raise HTTPException(status_code=409, detail="Birden fazla üretim işletmesi tanımlı; yükleme için işletme eşlemesi gerekli.")
+    tenant = tenants[0] if tenants else None
+    if tenant is None:
         tenant = Tenant(name="Varsayılan Fabrika")
         db.add(tenant)
         db.commit()
@@ -169,6 +182,7 @@ async def confirm_and_import_data(
                 
     db.commit()
     
+    file_path.unlink(missing_ok=True)
     return ImportSummary(
         batch_id=batch.id,
         file_name=safe_name,

@@ -15,8 +15,22 @@ from backend.app.reporting.briefing_generator import generate_morning_briefing
 from backend.app.reporting.ai_assistant import generate_ai_narrative
 from backend.app.reporting.pdf_exporter import export_briefing_to_pdf
 from backend.app.schemas.report import DailyBriefingReportDto, ReportListSummaryDto
+from backend.app.core.auth import require_roles
 
-router = APIRouter(prefix="/reports", tags=["Reports"])
+router = APIRouter(prefix="/reports", tags=["Reports"], dependencies=[Depends(require_roles(["ADMIN", "MANAGER", "READONLY"]))])
+
+
+def get_manufacturing_tenant(db: Session) -> Tenant:
+    tenants = db.query(Tenant).order_by(Tenant.id).limit(2).all()
+    if len(tenants) > 1:
+        raise HTTPException(status_code=409, detail="Birden fazla üretim işletmesi tanımlı. Raporlama için işletme eşlemesi gerekli.")
+    if tenants:
+        return tenants[0]
+    tenant = Tenant(name="Varsayılan Fabrika")
+    db.add(tenant)
+    db.commit()
+    db.refresh(tenant)
+    return tenant
 
 PDF_STORAGE_DIR = settings.STORAGE_DIR / "pdf_reports"
 PDF_STORAGE_DIR.mkdir(parents=True, exist_ok=True)
@@ -24,8 +38,9 @@ PDF_STORAGE_DIR.mkdir(parents=True, exist_ok=True)
 @router.get("/latest-date")
 def get_latest_data_date(db: Session = Depends(get_db)):
     """Veritabanında kayıtlı en son üretim tarihini döner."""
-    latest_prod = db.query(func.max(ProductionRecord.record_date)).scalar()
-    latest_down = db.query(func.max(DowntimeRecord.record_date)).scalar()
+    tenant = get_manufacturing_tenant(db)
+    latest_prod = db.query(func.max(ProductionRecord.record_date)).filter(ProductionRecord.tenant_id == tenant.id).scalar()
+    latest_down = db.query(func.max(DowntimeRecord.record_date)).filter(DowntimeRecord.tenant_id == tenant.id).scalar()
     latest_date = latest_prod or latest_down or date.today()
     return {"latest_date": str(latest_date)}
 
@@ -40,12 +55,7 @@ def generate_report_endpoint(
     Belirli bir gün için sabah brifingini hesaplar, sapmaları ve aksiyonları belirler
     ve raporu veritabanına kaydeder.
     """
-    tenant = db.query(Tenant).first()
-    if not tenant:
-        tenant = Tenant(name="Varsayılan Fabrika")
-        db.add(tenant)
-        db.commit()
-        db.refresh(tenant)
+    tenant = get_manufacturing_tenant(db)
         
     # Tarihi belirle
     if target_date:
@@ -54,13 +64,13 @@ def generate_report_endpoint(
         except ValueError:
             raise HTTPException(status_code=400, detail="Geçersiz tarih formatı. YYYY-MM-DD bekleniyor.")
     else:
-        latest = db.query(func.max(ProductionRecord.record_date)).scalar()
+        latest = db.query(func.max(ProductionRecord.record_date)).filter(ProductionRecord.tenant_id == tenant.id).scalar()
         rep_date = latest or date.today()
         
     # İlgili tarihteki kayıtları çek
-    prods = db.query(ProductionRecord).filter(ProductionRecord.record_date == rep_date).all()
-    downs = db.query(DowntimeRecord).filter(DowntimeRecord.record_date == rep_date).all()
-    orders = db.query(OrderRecord).all() # Siparişler genel termin durumunu yansıtır
+    prods = db.query(ProductionRecord).filter(ProductionRecord.tenant_id == tenant.id, ProductionRecord.record_date == rep_date).all()
+    downs = db.query(DowntimeRecord).filter(DowntimeRecord.tenant_id == tenant.id, DowntimeRecord.record_date == rep_date).all()
+    orders = db.query(OrderRecord).filter(OrderRecord.tenant_id == tenant.id).all()
     
     prod_dicts = [{
         "record_date": p.record_date,
@@ -113,7 +123,7 @@ def generate_report_endpoint(
         briefing["ai_narrative"] = ai_narrative
 
     # Daha önce aynı tarih için rapor varsa güncelle, yoksa yeni oluştur
-    existing_report = db.query(DailyReport).filter(DailyReport.report_date == rep_date).first()
+    existing_report = db.query(DailyReport).filter(DailyReport.tenant_id == tenant.id, DailyReport.report_date == rep_date).first()
     if existing_report:
         report_obj = existing_report
         # Eski bağımlı ilişkileri temizle
@@ -207,7 +217,8 @@ def get_daily_report(target_date: str, db: Session = Depends(get_db)):
     except ValueError:
         raise HTTPException(status_code=400, detail="Geçersiz tarih formatı (YYYY-MM-DD)")
         
-    report = db.query(DailyReport).filter(DailyReport.report_date == rep_date).first()
+    tenant = get_manufacturing_tenant(db)
+    report = db.query(DailyReport).filter(DailyReport.tenant_id == tenant.id, DailyReport.report_date == rep_date).first()
     if not report:
         # Eğer henüz oluşturulmamışsa otomatik üret
         return generate_report_endpoint(target_date=target_date, use_ai=False, db=db)
@@ -278,7 +289,8 @@ def get_daily_report(target_date: str, db: Session = Depends(get_db)):
 @router.get("/history", response_model=List[ReportListSummaryDto])
 def list_reports_history(limit: int = 30, db: Session = Depends(get_db)):
     """Geçmiş raporların özet listesini döner."""
-    reports = db.query(DailyReport).order_by(desc(DailyReport.report_date)).limit(limit).all()
+    tenant = get_manufacturing_tenant(db)
+    reports = db.query(DailyReport).filter(DailyReport.tenant_id == tenant.id).order_by(desc(DailyReport.report_date)).limit(max(1, min(limit, 100))).all()
     res = []
     for r in reports:
         res.append(ReportListSummaryDto(
@@ -298,7 +310,8 @@ def list_reports_history(limit: int = 30, db: Session = Depends(get_db)):
 @router.get("/{report_id}/pdf")
 def download_report_pdf(report_id: str, db: Session = Depends(get_db)):
     """Raporu offline A4 PDF formatında üretip indirilebilir dosya olarak sunar."""
-    report = db.query(DailyReport).filter(DailyReport.id == report_id).first()
+    tenant = get_manufacturing_tenant(db)
+    report = db.query(DailyReport).filter(DailyReport.tenant_id == tenant.id, DailyReport.id == report_id).first()
     if not report:
         raise HTTPException(status_code=404, detail="Rapor bulunamadı.")
         

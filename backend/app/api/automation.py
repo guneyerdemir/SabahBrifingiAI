@@ -9,8 +9,9 @@ from sqlalchemy.orm import Session
 
 from backend.app.models.base import get_db
 from backend.app.core.scheduler import automation_scheduler, AutomationConfig
+from backend.app.core.auth import require_roles
 
-router = APIRouter(prefix="/automation", tags=["Automation Scheduler"])
+router = APIRouter(prefix="/automation", tags=["Automation Scheduler"], dependencies=[Depends(require_roles(["ADMIN"]))])
 
 
 class AutomationConfigDto(BaseModel):

@@ -35,7 +35,8 @@ class AiPrivacyFilter:
         "net_sales_ex_vat", "sales_gross_profit", "sales_gross_margin_pct",
         "direct_spoilage_cost", "direct_spoilage_rate_pct", "operational_gross_profit",
         "operational_gross_margin_pct", "receipt_count", "average_basket_size",
-        "critical_alerts_count", "top_priorities", "pareto_causes"
+        "critical_alerts_count", "top_priorities", "pareto_causes",
+        "branch_name", "company_name", "alerts", "title"
     }
 
     @classmethod
@@ -65,7 +66,7 @@ class AiPrivacyFilter:
         transferred_categories: List[str] = []
 
         for key, val in raw_payload.items():
-            if key.lower() in cls.FORBIDDEN_KEYS:
+            if key.lower() in cls.FORBIDDEN_KEYS or key.lower() not in {f.lower() for f in cls.ALLOWED_SUMMARY_FIELDS}:
                 continue
 
             # String verilerde maskeleme

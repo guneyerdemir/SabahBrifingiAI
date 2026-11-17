@@ -17,7 +17,7 @@ Fabrika sahipleri ve genel müdürler; günlük üretim miktarları, hedef gerç
 ---
 
 ## 🔒 Yerel Mimari ve Güvenlik (%100 Local-First)
-- **Sıfır Bulut Bağımlılığı:** Tüm veriler yerel SQLite veritabanında saklanır. Dışarıya hiçbir veri sızmaz.
+- **Yerel Varsayılan:** Operasyonel veriler yerel SQLite veritabanında saklanır. Kullanıcı ayarlardan uzak bir AI sağlayıcısı seçerse filtrelenmiş brifing özeti bu sağlayıcıya gönderilir; tamamen çevrimdışı kullanım için `INTERNAL` veya yerel Ollama seçilmelidir.
 - **İnternetsiz Çalışabilirlik:** Excel yükleme, KPI hesaplama, kural motoru, raporlama ve PDF üretimi internetsiz çalışır.
 - **Deterministik Matematik:** Sayısal veriler Python deterministik formülleriyle hesaplanır. Yapay zekâ (LLM) asla sayı uydurmaz veya veriyi tahrif edemez.
 - **Excel Formül Enjeksiyonu Koruması:** Kullanıcı tablolarındaki `=,+,-,@` gibi tehlikeli karakterler temizlenir.

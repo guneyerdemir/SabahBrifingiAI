@@ -6,8 +6,9 @@ from sqlalchemy.orm import Session
 from backend.app.core.config import settings
 from backend.app.models.base import get_db
 from backend.app.models.settings import SystemSetting
+from backend.app.core.auth import require_roles
 
-router = APIRouter(prefix="/settings", tags=["Settings"])
+router = APIRouter(prefix="/settings", tags=["Settings"], dependencies=[Depends(require_roles(["ADMIN"]))])
 
 
 class ThresholdSettingsDto(BaseModel):
@@ -55,7 +56,9 @@ def get_thresholds(db: Session = Depends(get_db)):
     setting = db.query(SystemSetting).filter(SystemSetting.key == "thresholds_config").first()
     if setting and setting.value_json:
         apply_thresholds_to_runtime(setting.value_json)
-        return ThresholdSettingsDto(**setting.value_json)
+        safe_data = dict(setting.value_json)
+        safe_data["openai_api_key"] = None
+        return ThresholdSettingsDto(**safe_data)
 
     return ThresholdSettingsDto(
         min_attainment_pct=settings.THRESHOLD_MIN_ATTAINMENT_PCT,
@@ -67,7 +70,7 @@ def get_thresholds(db: Session = Depends(get_db)):
         ai_enabled=settings.AI_ENABLED,
         ai_provider=settings.AI_PROVIDER,
         openai_model=settings.OPENAI_MODEL,
-        openai_api_key=settings.OPENAI_API_KEY,
+        openai_api_key=None,
         local_llm_url=settings.LOCAL_LLM_URL
     )
 
@@ -81,8 +84,12 @@ def update_thresholds(new_settings: ThresholdSettingsDto, db: Session = Depends(
         db.add(setting)
 
     data = new_settings.model_dump()
+    if not data.get("openai_api_key"):
+        data["openai_api_key"] = (setting.value_json or {}).get("openai_api_key") if setting.value_json else None
     setting.value_json = data
     db.commit()
 
     apply_thresholds_to_runtime(data)
-    return new_settings
+    result = dict(data)
+    result["openai_api_key"] = None
+    return ThresholdSettingsDto(**result)

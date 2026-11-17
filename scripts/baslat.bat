@@ -8,6 +8,9 @@ echo.
 
 cd /d "%~dp0\.."
 
+rem This script is the loopback-only local development launcher.
+set ENVIRONMENT=development
+
 if not exist ".venv" (
     echo Sanal ortam bulunamadı. Önce setup.bat çalıştırılıyor...
     call scripts\setup.bat
