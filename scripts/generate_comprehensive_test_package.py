@@ -1,12 +1,11 @@
 """
 SabahBrifingiAI — Tam Test Veri Paketi Üreticisi (Comprehensive Test Data Package Generator)
 - Açık kaynak veri setlerini (UCI AI4I 2020, UCI Online Retail II) dönüştürür.
-- Şarküteri (T-RET) ve Üretim (T-MFG) için ortak, ilişkili ve çok kiracılı test verisi üretir.
-- 20 operasyonel ve teknik senaryoyu kapsayan deterministik test kayıtları oluşturur.
-- Çıktılar:
-  - SQLite Veritabanı tablolarına yükleme (idempotent)
-  - data/test_data/transformed/retail_test_fixtures.json
-  - data/test_data/transformed/manufacturing_test_fixtures.json
+- Şarküteri ve Üretim için çalıştırma bazlı benzersiz test kiracılarıyla (TEST-RUN-<hex>-*)
+  izole, ilişkili ve deterministik test kayıtları üretir.
+- Varsayılan veritabanı daima SQLite `:memory:` dir; uygulamanın genel engine/SessionLocal'ini
+  asla kullanmaz.
+- Mevcut tenant kimliği veya mevcut fiziksel dosya varsa güvenli şekilde reddeder.
 """
 
 import sys
@@ -17,6 +16,7 @@ import uuid
 from pathlib import Path
 from decimal import Decimal
 from datetime import date, datetime, timedelta
+from typing import Optional, Dict, Any
 import pandas as pd
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -44,17 +44,23 @@ RAW_DIR = ROOT / "data" / "test_data" / "raw"
 TRANSFORMED_DIR.mkdir(parents=True, exist_ok=True)
 
 
-def check_test_environment_safety(target_engine=None):
+def check_test_environment_safety(target_engine=None, target_session=None, env_name: Optional[str] = None):
     """
     Gerçek müşteri veritabanını test verisi üretimi veya silinmesinden korur.
-    --force-test-env gibi bypass bayrakları kabul edilmez; katı güvenlik denetimi uygulanır.
+    Bypass bayrakları kabul edilmez; ortam ve bağlantı birlikte doğrulanır.
     """
-    if target_engine is None:
+    if target_engine is None or target_session is None:
         raise SecurityViolationError(
             "GÜVENLİK İHLALİ: Test veri üretimi için açıkça tanımlanmış ve güvenliği doğrulanmış "
-            "bir target_engine iletilmelidir."
+            "bir target_engine ve target_session iletilmelidir."
         )
-    TestDatabaseGuard.validate_test_database(target_engine)
+    TestDatabaseGuard.validate_test_database(target_engine, env_name=env_name, allow_existing=True)
+
+    # Session mutlaka doğrulanan test motoruna bağlı olmalıdır (global SessionLocal engeli)
+    if target_session.get_bind() is not target_engine:
+        raise SecurityViolationError(
+            "GÜVENLİK İHLALİ: İletilen oturum (target_session), doğrulanan test motoruna (target_engine) bağlı değil!"
+        )
 
 
 def load_ai4i_patterns():
@@ -94,67 +100,81 @@ def load_ai4i_patterns():
     return patterns
 
 
-def generate_comprehensive_test_data(target_engine, target_session):
-    check_test_environment_safety(target_engine)
+def generate_comprehensive_test_data(
+    target_engine,
+    target_session,
+    run_id: Optional[str] = None,
+    write_fixtures: bool = True,
+    env_name: Optional[str] = None
+) -> Dict[str, Any]:
+    """
+    İzole test veritabanına çalıştırmaya özel benzersiz test kiracılarıyla 20 senaryoluk veri üretir.
+    Aynı test kiracı kimliği veritabanında zaten mevcutsa SecurityViolationError fırlatarak durur.
+    """
+    check_test_environment_safety(target_engine=target_engine, target_session=target_session, env_name=env_name)
+
+    tenant_ids = TestDatabaseGuard.generate_run_tenant_ids(run_id=run_id)
+    rid = tenant_ids["run_id"]
+    mfg_tid = tenant_ids["mfg"]
+    ret_tid = tenant_ids["ret"]
+    other_tid = tenant_ids["other"]
+
     print("=" * 80)
-    print("SABAHBRIFINGIAI — TAM TEST VERİ PAKETİ ÜRETİMİ")
+    print(f"SABAHBRIFINGIAI — TAM TEST VERİ PAKETİ ÜRETİMİ (RUN: {rid})")
     print("=" * 80)
 
     Base.metadata.create_all(bind=target_engine)
     db = target_session
+
+    # Aynı test tenant kimliği zaten mevcutsa çakışmayı ve veri silmeyi önlemek için reddet
+    TestDatabaseGuard.assert_tenants_do_not_exist(
+        db=db,
+        mfg_tenant_id=mfg_tid,
+        retail_tenant_ids=[ret_tid, other_tid]
+    )
 
     today = date.today()
     ref_date = today - timedelta(days=1)  # Dünkü operasyon
 
     try:
         # =========================================================================
-        # 1. ORTAK KİRACILAR (TENANTS)
+        # 1. ÇALIŞTIRMAYA ÖZEL BENZERSİZ TEST KİRACILARI (TENANTS)
         # =========================================================================
-        print("\n[1/5] Ortak Kiracılar Oluşturuluyor...")
-        
-        # A. Üretici Şirket (Manufacturing Tenant)
-        mfg_tenant = db.query(MfgTenant).filter_by(id="T-MFG").first()
-        if not mfg_tenant:
-            mfg_tenant = MfgTenant(
-                id="T-MFG",
-                name="Akdeniz Süt & Gıda Sanayi Tic. A.Ş.",
-                timezone="Europe/Istanbul"
-            )
-            db.add(mfg_tenant)
-            db.flush()
-        print(f"  -> Üretici Kiracı: {mfg_tenant.name} ({mfg_tenant.id})")
+        print("\n[1/5] Benzersiz Test Kiracıları Oluşturuluyor...")
 
-        # B. Perakende Şirket (Retail Tenant)
-        ret_tenant = db.query(RetailTenant).filter_by(id="T-RET").first()
-        if not ret_tenant:
-            ret_tenant = RetailTenant(
-                id="T-RET",
-                code="GURME_SAR",
-                name="Gurme Şarküteri Gıda Dağıtım A.Ş.",
-                tax_number="9876543210"
-            )
-            db.add(ret_tenant)
-            db.flush()
-        print(f"  -> Perakende Kiracı: {ret_tenant.name} ({ret_tenant.id})")
+        mfg_tenant = MfgTenant(
+            id=mfg_tid,
+            name=f"Akdeniz Süt & Gıda Sanayi Tic. A.Ş. [TEST-{rid}]",
+            timezone="Europe/Istanbul"
+        )
+        db.add(mfg_tenant)
 
-        # C. Güvenlik İzolasyon Kiracısı (Isolated Third-Party Tenant for Cross-Tenant Test)
-        other_tenant = db.query(RetailTenant).filter_by(id="T-OTHER").first()
-        if not other_tenant:
-            other_tenant = RetailTenant(
-                id="T-OTHER",
-                code="RAKIP_GIDA",
-                name="Rakip Gıda Dağıtım Ltd. Şti.",
-                tax_number="1112223334"
-            )
-            db.add(other_tenant)
-            db.flush()
-        print(f"  -> İzolasyon Kiracısı: {other_tenant.name} ({other_tenant.id})")
+        ret_tenant = RetailTenant(
+            id=ret_tid,
+            code=f"GURME_SAR_{rid}",
+            name=f"Gurme Şarküteri Gıda Dağıtım A.Ş. [TEST-{rid}]",
+            tax_number="9876543210"
+        )
+        db.add(ret_tenant)
+
+        other_tenant = RetailTenant(
+            id=other_tid,
+            code=f"RAKIP_GIDA_{rid}",
+            name=f"Rakip Gıda Dağıtım Ltd. Şti. [TEST-{rid}]",
+            tax_number="1112223334"
+        )
+        db.add(other_tenant)
+        db.flush()
+
+        print(f"  -> Üretici Kiracı: {mfg_tenant.id}")
+        print(f"  -> Perakende Kiracı: {ret_tenant.id}")
+        print(f"  -> İzolasyon Kiracısı: {other_tenant.id}")
 
         # =========================================================================
         # 2. PERAKENDE ŞUBE VE KDV TANIMLARI
         # =========================================================================
         print("\n[2/5] Şubeler ve KDV Oranları Yapılandırılıyor...")
-        
+
         vat_1 = db.query(VatRate).filter_by(rate=Decimal("0.0100")).first()
         if not vat_1:
             vat_1 = VatRate(name="Temel Gıda (%1)", rate=Decimal("0.0100"))
@@ -169,45 +189,41 @@ def generate_comprehensive_test_data(target_engine, target_session):
 
         branches = {}
         branch_specs = [
-            ("BR-KDK", "KADIKOY", "Kadıköy Şubesi (Merkez)", Decimal("55000.00")),
-            ("BR-BSK", "BESIKTAS", "Beşiktaş Çarşı Şubesi", Decimal("40000.00")),
-            ("BR-BKR", "BAKIRKOY", "Bakırköy Sahil Şubesi", Decimal("35000.00")),
+            (f"BR-KDK-{rid}", "KADIKOY", "Kadıköy Şubesi (Merkez)", Decimal("55000.00")),
+            (f"BR-BSK-{rid}", "BESIKTAS", "Beşiktaş Çarşı Şubesi", Decimal("40000.00")),
+            (f"BR-BKR-{rid}", "BAKIRKOY", "Bakırköy Sahil Şubesi", Decimal("35000.00")),
         ]
         for b_id, b_code, b_name, b_target in branch_specs:
-            br = db.query(Branch).filter_by(id=b_id).first()
-            if not br:
-                br = Branch(
-                    id=b_id,
-                    tenant_id=ret_tenant.id,
-                    code=b_code,
-                    name=b_name,
-                    target_daily_turnover=b_target,
-                    is_active=True
-                )
-                db.add(br)
-                db.flush()
+            br = Branch(
+                id=b_id,
+                tenant_id=ret_tenant.id,
+                code=b_code,
+                name=b_name,
+                target_daily_turnover=b_target,
+                is_active=True
+            )
+            db.add(br)
+            db.flush()
             branches[b_code] = br
         print(f"  -> {len(branches)} Perakende şubesi hazırlandı.")
 
-        # Rakip şirket için izole şube
-        other_br = db.query(Branch).filter_by(id="BR-OTHER-01").first()
-        if not other_br:
-            other_br = Branch(
-                id="BR-OTHER-01",
-                tenant_id=other_tenant.id,
-                code="RAKIP_SUBE",
-                name="Rakip Şube 1",
-                target_daily_turnover=Decimal("20000.00"),
-                is_active=True
-            )
-            db.add(other_br)
-            db.flush()
+        other_br_id = f"BR-OTHER-{rid}"
+        other_br = Branch(
+            id=other_br_id,
+            tenant_id=other_tenant.id,
+            code="RAKIP_SUBE",
+            name="Rakip Şube 1",
+            target_daily_turnover=Decimal("20000.00"),
+            is_active=True
+        )
+        db.add(other_br)
+        db.flush()
 
         # =========================================================================
         # 3. KATEGORİLER VE ÜRÜN KATALOĞU (GIDA VE ŞARKÜTERİ)
         # =========================================================================
         print("\n[3/5] Ürün Kataloğu ve Kategoriler Tanımlanıyor...")
-        
+
         categories = {}
         cat_defs = [
             ("CAT-PEY", "PEYNIR", "Peynir Grubu", "Peynir Çeşitleri"),
@@ -217,15 +233,45 @@ def generate_comprehensive_test_data(target_engine, target_session):
             ("CAT-SUT", "SUT", "Süt & Yoğurt", "Günlük Taze Süt ve Doğal Yoğurt"),
             ("CAT-AMB", "AMBALAJ", "Ambalaj & Vakum", "Gıda Ambalaj Malzemeleri"),
         ]
-        for c_id, c_code, c_name, c_desc in cat_defs:
-            cat = db.query(ProductCategory).filter_by(id=c_id).first()
-            if not cat:
-                cat = ProductCategory(id=c_id, tenant_id=ret_tenant.id, code=c_code, name=c_name, description=c_desc)
-                db.add(cat)
-                db.flush()
-            categories[c_id] = cat
+        for c_key, c_code, c_name, c_desc in cat_defs:
+            cat = ProductCategory(
+                id=f"{c_key}-{rid}",
+                tenant_id=ret_tenant.id,
+                code=c_code,
+                name=c_name,
+                description=c_desc
+            )
+            db.add(cat)
+            db.flush()
+            categories[c_key] = cat
 
-        # 8 Ana Ürün (Hem Şarküteri satışında hem Üretim çıktısında kullanılır)
+        # Rakip kiracı için izole kategori ve ürün
+        other_cat = ProductCategory(
+            id=f"CAT-OTHER-{rid}",
+            tenant_id=other_tenant.id,
+            code="RAKIP_KAT",
+            name="Rakip Kategori"
+        )
+        db.add(other_cat)
+        db.flush()
+
+        other_prod = Product(
+            id=f"PRD-OTHER-{rid}",
+            tenant_id=other_tenant.id,
+            category_id=other_cat.id,
+            vat_rate_id=vat_10.id,
+            barcode="8699000999",
+            sku_code="RAKIP-SKU-01",
+            name="Rakip Beyaz Peynir",
+            unit="KG",
+            is_weighted=True,
+            shelf_life_days=60,
+            min_stock_level=Decimal("10.000"),
+            is_active=True
+        )
+        db.add(other_prod)
+        db.flush()
+
         product_defs = [
             ("PRD-EZN-01", "CAT-PEY", "8690001001", "P-EZINE-01", "Ezine Klasik Beyaz Peynir", "KG", True, 60, Decimal("50.000"), vat_10.id),
             ("PRD-KAS-01", "CAT-PEY", "8690001002", "P-KASAR-01", "Kars Eski Kaşar Peyniri", "KG", True, 90, Decimal("30.000"), vat_10.id),
@@ -237,105 +283,79 @@ def generate_comprehensive_test_data(target_engine, target_session):
             ("PRD-AMB-01", "CAT-AMB", "8690006001", "A-VAKU-01", "Gıda Uyumlu Vakum Poşeti (20x30)", "ADET", False, 365, Decimal("500.000"), vat_10.id),
         ]
         products = {}
-        for p_id, c_id, bcode, sku, name, unit, is_w, shelf, min_s, v_id in product_defs:
-            prod = db.query(Product).filter_by(id=p_id).first()
-            if not prod:
-                prod = Product(
-                    id=p_id,
-                    tenant_id=ret_tenant.id,
-                    category_id=c_id,
-                    vat_rate_id=v_id,
-                    barcode=bcode,
-                    sku_code=sku,
-                    name=name,
-                    unit=unit,
-                    is_weighted=is_w,
-                    shelf_life_days=shelf,
-                    min_stock_level=min_s,
-                    is_active=True
-                )
-                db.add(prod)
-                db.flush()
-            products[p_id] = prod
+        for p_key, c_key, bcode, sku, name, unit, is_w, shelf, min_s, v_id in product_defs:
+            prod = Product(
+                id=f"{p_key}-{rid}",
+                tenant_id=ret_tenant.id,
+                category_id=categories[c_key].id,
+                vat_rate_id=v_id,
+                barcode=bcode,
+                sku_code=sku,
+                name=name,
+                unit=unit,
+                is_weighted=is_w,
+                shelf_life_days=shelf,
+                min_stock_level=min_s,
+                is_active=True
+            )
+            db.add(prod)
+            db.flush()
+            products[p_key] = prod
         print(f"  -> {len(products)} Ürün modeli oluşturuldu.")
 
         # =========================================================================
         # 4. ŞARKÜTERİ PARTİLERİ (LOTS), SATIŞ, FİRE VE KESİM VERİLERİ
         # =========================================================================
         print("\n[4/5] Şarküteri Partileri, FEFO, Satış ve Fire Kayıtları Üretiliyor...")
-        
-        # Temiz başlangıç — Yalnızca onaylı test kiracılarının kayıtları silinir!
-        test_ret_ids = [ret_tenant.id, other_tenant.id]
-        for tid in test_ret_ids:
-            TestDatabaseGuard.assert_tenant_is_test(tid)
-
-        test_tx_ids = [t[0] for t in db.query(SalesTransaction.id).filter(SalesTransaction.tenant_id.in_(test_ret_ids)).all()]
-        if test_tx_ids:
-            test_item_ids = [i[0] for i in db.query(SalesItem.id).filter(SalesItem.transaction_id.in_(test_tx_ids)).all()]
-            if test_item_ids:
-                db.query(SalesItemBatchAllocation).filter(SalesItemBatchAllocation.sales_item_id.in_(test_item_ids)).delete(synchronize_session=False)
-            db.query(SalesItem).filter(SalesItem.transaction_id.in_(test_tx_ids)).delete(synchronize_session=False)
-            db.query(SalesTransaction).filter(SalesTransaction.id.in_(test_tx_ids)).delete(synchronize_session=False)
-
-        test_batch_ids = [b[0] for b in db.query(ProductBatch.id).filter(ProductBatch.tenant_id.in_(test_ret_ids)).all()]
-        if test_batch_ids:
-            db.query(SalesItemBatchAllocation).filter(SalesItemBatchAllocation.batch_id.in_(test_batch_ids)).delete(synchronize_session=False)
-
-        db.query(SpoilageRecord).filter(SpoilageRecord.tenant_id.in_(test_ret_ids)).delete(synchronize_session=False)
-        db.query(CuttingAndPrepLog).filter(CuttingAndPrepLog.tenant_id.in_(test_ret_ids)).delete(synchronize_session=False)
-        db.query(InventoryMovement).filter(InventoryMovement.tenant_id.in_(test_ret_ids)).delete(synchronize_session=False)
-        db.query(ProductBatch).filter(ProductBatch.tenant_id.in_(test_ret_ids)).delete(synchronize_session=False)
-        db.commit()
 
         kdk_id = branches["KADIKOY"].id
         bsk_id = branches["BESIKTAS"].id
         bkr_id = branches["BAKIRKOY"].id
 
-        # 4.1. Senaryo 1 & 2: Normal ve Yüksek Satışlı Partiler
         b1 = ProductBatch(
-            id="LOT-EZN-01",
+            id=f"LOT-EZN-01-{rid}",
             tenant_id=ret_tenant.id,
             branch_id=kdk_id,
-            product_id="PRD-EZN-01",
+            product_id=products["PRD-EZN-01"].id,
             batch_code="LOT-EZN-202611-01",
             received_date=ref_date - timedelta(days=5),
             expiration_date=ref_date + timedelta(days=45),
             initial_quantity=Decimal("150.000"),
             current_quantity=Decimal("110.000"),
-            unit_cost_ex_vat=Decimal("200.00"),  # 200 TL / kg maliyet
+            unit_cost_ex_vat=Decimal("200.00"),
             is_active=True
         )
         b2 = ProductBatch(
-            id="LOT-KAS-01",
+            id=f"LOT-KAS-01-{rid}",
             tenant_id=ret_tenant.id,
             branch_id=kdk_id,
-            product_id="PRD-KAS-01",
+            product_id=products["PRD-KAS-01"].id,
             batch_code="LOT-KAS-202610-01",
             received_date=ref_date - timedelta(days=20),
             expiration_date=ref_date + timedelta(days=70),
             initial_quantity=Decimal("80.000"),
             current_quantity=Decimal("60.000"),
-            unit_cost_ex_vat=Decimal("263.64"),  # 290 TL KDV dahil / 1.10
+            unit_cost_ex_vat=Decimal("263.64"),
             is_active=True
         )
         b3 = ProductBatch(
-            id="LOT-PAS-01",
+            id=f"LOT-PAS-01-{rid}",
             tenant_id=ret_tenant.id,
             branch_id=kdk_id,
-            product_id="PRD-PAS-01",
+            product_id=products["PRD-PAS-01"].id,
             batch_code="LOT-PAS-202610-02",
             received_date=ref_date - timedelta(days=10),
             expiration_date=ref_date + timedelta(days=80),
             initial_quantity=Decimal("40.000"),
             current_quantity=Decimal("28.000"),
-            unit_cost_ex_vat=Decimal("590.91"),  # 650 TL KDV dahil
+            unit_cost_ex_vat=Decimal("590.91"),
             is_active=True
         )
         b4 = ProductBatch(
-            id="LOT-SUC-01",
+            id=f"LOT-SUC-01-{rid}",
             tenant_id=ret_tenant.id,
             branch_id=bsk_id,
-            product_id="PRD-SUC-01",
+            product_id=products["PRD-SUC-01"].id,
             batch_code="LOT-SUC-202611-01",
             received_date=ref_date - timedelta(days=7),
             expiration_date=ref_date + timedelta(days=50),
@@ -344,79 +364,69 @@ def generate_comprehensive_test_data(target_engine, target_session):
             unit_cost_ex_vat=Decimal("345.45"),
             is_active=True
         )
-
-        # 4.2. Senaryo 3: Kritik Stok (Emniyet seviyesinin altında)
         b_crit = ProductBatch(
-            id="LOT-ZYT-CRIT",
+            id=f"LOT-ZYT-CRIT-{rid}",
             tenant_id=ret_tenant.id,
             branch_id=kdk_id,
-            product_id="PRD-ZYT-01",
+            product_id=products["PRD-ZYT-01"].id,
             batch_code="LOT-ZYT-CRIT-01",
             received_date=ref_date - timedelta(days=30),
             expiration_date=ref_date + timedelta(days=120),
             initial_quantity=Decimal("100.000"),
-            current_quantity=Decimal("12.500"),  # min_stock 40.000 -> Kritik stok!
-            unit_cost_ex_vat=Decimal("138.61"),  # KDV %1
+            current_quantity=Decimal("12.500"),
+            unit_cost_ex_vat=Decimal("138.61"),
             is_active=True
         )
-
-        # 4.3. Senaryo 4: Stok Fazlası (Devir hızı çok düşük)
         b_over = ProductBatch(
-            id="LOT-AMB-OVER",
+            id=f"LOT-AMB-OVER-{rid}",
             tenant_id=ret_tenant.id,
             branch_id=kdk_id,
-            product_id="PRD-AMB-01",
+            product_id=products["PRD-AMB-01"].id,
             batch_code="LOT-AMB-OVER-01",
             received_date=ref_date - timedelta(days=90),
             expiration_date=ref_date + timedelta(days=300),
             initial_quantity=Decimal("5000.000"),
-            current_quantity=Decimal("4850.000"),  # 3 aylık tüketim 150 adet -> Aşırı stok fazlası!
+            current_quantity=Decimal("4850.000"),
             unit_cost_ex_vat=Decimal("0.73"),
             is_active=True
         )
-
-        # 4.4. Senaryo 5: Yaklaşan SKT (Kalan gün 4 gün -> Uyarı/Sarı Radar)
         b_skt_warn = ProductBatch(
-            id="LOT-MEZ-WARN",
+            id=f"LOT-MEZ-WARN-{rid}",
             tenant_id=ret_tenant.id,
             branch_id=kdk_id,
-            product_id="PRD-MEZ-01",
+            product_id=products["PRD-MEZ-01"].id,
             batch_code="LOT-MEZ-WARN-01",
             received_date=ref_date - timedelta(days=6),
-            expiration_date=ref_date + timedelta(days=4),  # 4 gün kaldı!
+            expiration_date=ref_date + timedelta(days=4),
             initial_quantity=Decimal("30.000"),
             current_quantity=Decimal("18.500"),
             unit_cost_ex_vat=Decimal("81.82"),
             is_active=True
         )
-
-        # 4.5. Senaryo 6: SKT'si Geçmiş Parti (Karantina / Derhal İade)
         b_skt_exp = ProductBatch(
-            id="LOT-SUT-EXP",
+            id=f"LOT-SUT-EXP-{rid}",
             tenant_id=ret_tenant.id,
             branch_id=bsk_id,
-            product_id="PRD-SUT-01",
+            product_id=products["PRD-SUT-01"].id,
             batch_code="LOT-SUT-EXP-01",
             received_date=ref_date - timedelta(days=10),
-            expiration_date=ref_date - timedelta(days=2),  # 2 gün önce dolmuş!
+            expiration_date=ref_date - timedelta(days=2),
             initial_quantity=Decimal("50.000"),
             current_quantity=Decimal("14.000"),
             unit_cost_ex_vat=Decimal("23.76"),
             is_active=True
         )
-
-        # 4.6. Senaryo 8 & 9: Alış Maliyeti Artışı & Marj Erimesi Partisi
         b_cost_hike = ProductBatch(
-            id="LOT-EZN-HIKE",
+            id=f"LOT-EZN-HIKE-{rid}",
             tenant_id=ret_tenant.id,
             branch_id=bkr_id,
-            product_id="PRD-EZN-01",
+            product_id=products["PRD-EZN-01"].id,
             batch_code="LOT-EZN-HIKE-01",
             received_date=ref_date - timedelta(days=1),
             expiration_date=ref_date + timedelta(days=50),
             initial_quantity=Decimal("100.000"),
             current_quantity=Decimal("95.000"),
-            unit_cost_ex_vat=Decimal("263.64"),  # Eski maliyet: 200.00 -> %31.8 artış!
+            unit_cost_ex_vat=Decimal("263.64"),
             is_active=True
         )
 
@@ -424,13 +434,12 @@ def generate_comprehensive_test_data(target_engine, target_session):
             db.add(b)
         db.flush()
 
-        # 4.7. Satış İşlemleri
-        # İşlem 1 (Kadıköy): Ezine Peyniri + Eski Kaşar
+        # 4.7. ERP İçe Aktarılan Satış Verileri
         tx1 = SalesTransaction(
-            id="TX-202611-001",
+            id=f"TX-001-{rid}",
             tenant_id=ret_tenant.id,
             branch_id=kdk_id,
-            receipt_no="FIS-1001",
+            receipt_no="ERP-BLG-1001",
             transaction_uuid=str(uuid.uuid4()),
             transaction_time=datetime.combine(ref_date, datetime.min.time()) + timedelta(hours=11, minutes=30),
             payment_method="CREDIT_CARD",
@@ -445,11 +454,10 @@ def generate_comprehensive_test_data(target_engine, target_session):
         db.add(tx1)
         db.flush()
 
-        # Item 1: 2.5 kg Ezine Peyniri (Satış: 380 TL/kg)
         item1 = SalesItem(
-            id="TXI-001",
+            id=f"TXI-001-{rid}",
             transaction_id=tx1.id,
-            product_id="PRD-EZN-01",
+            product_id=products["PRD-EZN-01"].id,
             quantity=Decimal("2.500"),
             unit="KG",
             unit_price_inc_vat=Decimal("380.00"),
@@ -462,7 +470,7 @@ def generate_comprehensive_test_data(target_engine, target_session):
         db.flush()
 
         alloc1 = SalesItemBatchAllocation(
-            id="ALC-001",
+            id=f"ALC-001-{rid}",
             sales_item_id=item1.id,
             batch_id=b1.id,
             allocated_quantity=Decimal("2.500"),
@@ -472,11 +480,10 @@ def generate_comprehensive_test_data(target_engine, target_session):
         )
         db.add(alloc1)
 
-        # Item 2: 1.25 kg Eski Kaşar (Satış: 520 TL/kg)
         item2 = SalesItem(
-            id="TXI-002",
+            id=f"TXI-002-{rid}",
             transaction_id=tx1.id,
-            product_id="PRD-KAS-01",
+            product_id=products["PRD-KAS-01"].id,
             quantity=Decimal("1.250"),
             unit="KG",
             unit_price_inc_vat=Decimal("520.00"),
@@ -489,7 +496,7 @@ def generate_comprehensive_test_data(target_engine, target_session):
         db.flush()
 
         alloc2 = SalesItemBatchAllocation(
-            id="ALC-002",
+            id=f"ALC-002-{rid}",
             sales_item_id=item2.id,
             batch_id=b2.id,
             allocated_quantity=Decimal("1.250"),
@@ -499,12 +506,11 @@ def generate_comprehensive_test_data(target_engine, target_session):
         )
         db.add(alloc2)
 
-        # İşlem 2: Yüksek Ciro Senaryosu (Kadıköy Şubesi Toplu Satış -> Hedef 55.000, Ciro 70.000 TL)
         tx2 = SalesTransaction(
-            id="TX-202611-002",
+            id=f"TX-002-{rid}",
             tenant_id=ret_tenant.id,
             branch_id=kdk_id,
-            receipt_no="FIS-1002",
+            receipt_no="ERP-BLG-1002",
             transaction_uuid=str(uuid.uuid4()),
             transaction_time=datetime.combine(ref_date, datetime.min.time()) + timedelta(hours=16, minutes=45),
             payment_method="BANK_TRANSFER",
@@ -520,9 +526,9 @@ def generate_comprehensive_test_data(target_engine, target_session):
         db.flush()
 
         item3 = SalesItem(
-            id="TXI-003",
+            id=f"TXI-003-{rid}",
             transaction_id=tx2.id,
-            product_id="PRD-EZN-01",
+            product_id=products["PRD-EZN-01"].id,
             quantity=Decimal("180.000"),
             unit="KG",
             unit_price_inc_vat=Decimal("380.00"),
@@ -535,7 +541,7 @@ def generate_comprehensive_test_data(target_engine, target_session):
         db.flush()
 
         alloc3 = SalesItemBatchAllocation(
-            id="ALC-003",
+            id=f"ALC-003-{rid}",
             sales_item_id=item3.id,
             batch_id=b1.id,
             allocated_quantity=Decimal("180.000"),
@@ -545,12 +551,12 @@ def generate_comprehensive_test_data(target_engine, target_session):
         )
         db.add(alloc3)
 
-        # 4.8. Senaryo 7: Yüksek Fire Kaydı (Soğuk Zincir Bozulması)
+        # 4.8. Fire Kayıtları (ERP Kaynaklı Analiz Verisi)
         spoilage1 = SpoilageRecord(
-            id="SPOIL-001",
+            id=f"SPOIL-001-{rid}",
             tenant_id=ret_tenant.id,
             branch_id=kdk_id,
-            product_id="PRD-EZN-01",
+            product_id=products["PRD-EZN-01"].id,
             batch_id=b1.id,
             quantity=Decimal("8.500"),
             unit_cost=Decimal("200.00"),
@@ -562,12 +568,11 @@ def generate_comprehensive_test_data(target_engine, target_session):
         )
         db.add(spoilage1)
 
-        # Normal kesim firesi (0.350 kg)
         spoilage2 = SpoilageRecord(
-            id="SPOIL-002",
+            id=f"SPOIL-002-{rid}",
             tenant_id=ret_tenant.id,
             branch_id=kdk_id,
-            product_id="PRD-KAS-01",
+            product_id=products["PRD-KAS-01"].id,
             batch_id=b2.id,
             quantity=Decimal("0.350"),
             unit_cost=Decimal("263.64"),
@@ -579,16 +584,15 @@ def generate_comprehensive_test_data(target_engine, target_session):
         )
         db.add(spoilage2)
 
-        # 4.9. Kesim ve Hazırlık
         cut_log = CuttingAndPrepLog(
-            id="CUT-001",
+            id=f"CUT-001-{rid}",
             tenant_id=ret_tenant.id,
             branch_id=kdk_id,
-            parent_product_id="PRD-EZN-01",
+            parent_product_id=products["PRD-EZN-01"].id,
             parent_batch_id=b1.id,
             parent_consumed_qty=Decimal("10.000"),
             parent_unit_cost=Decimal("200.00"),
-            child_product_id="PRD-EZN-01",
+            child_product_id=products["PRD-EZN-01"].id,
             child_batch_id=b1.id,
             net_produced_qty=Decimal("9.700"),
             prep_loss_qty=Decimal("0.300"),
@@ -598,23 +602,15 @@ def generate_comprehensive_test_data(target_engine, target_session):
         db.add(cut_log)
 
         # =========================================================================
-        # 5. ÜRETİM MODÜLÜ VERİLERİ (T-MFG: MAKİNE, DURUŞ, ÜRETİM EMİRLERİ)
+        # 5. ÜRETİM MODÜLÜ VERİLERİ
         # =========================================================================
         print("\n[5/5] Üretim Verileri, AI4I Makine Duruşları ve Siparişler Yapılandırılıyor...")
-        
-        # Temiz başlangıç — Yalnızca onaylı test kiracısı (T-MFG) temizlenir
-        TestDatabaseGuard.assert_tenant_is_test(mfg_tenant.id)
-        db.query(DowntimeRecord).filter(DowntimeRecord.tenant_id == mfg_tenant.id).delete(synchronize_session=False)
-        db.query(ProductionRecord).filter(ProductionRecord.tenant_id == mfg_tenant.id).delete(synchronize_session=False)
-        db.query(OrderRecord).filter(OrderRecord.tenant_id == mfg_tenant.id).delete(synchronize_session=False)
-        db.query(UploadBatch).filter(UploadBatch.tenant_id == mfg_tenant.id).delete(synchronize_session=False)
-        db.commit()
 
         ubatch = UploadBatch(
-            id="UBATCH-MFG-001",
+            id=f"UBATCH-MFG-{rid}",
             tenant_id=mfg_tenant.id,
             file_name="akdeniz_gunluk_uretim_20261105.xlsx",
-            file_hash="e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            file_hash=f"hash-{rid}-e3b0c44298fc1c149afbf4c8996fb924",
             dataset_type="COMBINED",
             data_period_start=ref_date,
             data_period_end=ref_date,
@@ -626,9 +622,9 @@ def generate_comprehensive_test_data(target_engine, target_session):
         db.add(ubatch)
         db.flush()
 
-        # 5.1. Senaryo 10: Makine Arızası (AI4I HDF Eşleşmeli 120 dk Paketleme Duruşu)
+        dt_hdf_id = f"DT-AI4I-01-{rid}"
         dt_hdf = DowntimeRecord(
-            id="DT-AI4I-01",
+            id=dt_hdf_id,
             batch_id=ubatch.id,
             tenant_id=mfg_tenant.id,
             record_date=ref_date,
@@ -636,15 +632,17 @@ def generate_comprehensive_test_data(target_engine, target_session):
             machine_code="MAK-PAK-01",
             category="UNPLANNED",
             reason="Isı Dağılımı ve Aşırı Isınma Arızası (AI4I HDF UDI 315)",
-            duration_min=120.0,
+            duration_min=Decimal("120.00"),
             root_cause_notes="Vakum çenesi rezistans sıcaklık dağılımı bozuldu, soğutma sıvısı seviyesi düşüktü."
         )
         db.add(dt_hdf)
 
-        # 5.2. Senaryo 11: Kronik Duruşlar (Tekrarlayan Mikro Duruşlar)
+        chronic_ids = []
         for i in range(1, 9):
+            cid = f"DT-CHRONIC-{i:02d}-{rid}"
+            chronic_ids.append(cid)
             dt_micro = DowntimeRecord(
-                id=f"DT-CHRONIC-{i:02d}",
+                id=cid,
                 batch_id=ubatch.id,
                 tenant_id=mfg_tenant.id,
                 record_date=ref_date,
@@ -652,14 +650,14 @@ def generate_comprehensive_test_data(target_engine, target_session):
                 machine_code="MAK-KES-01",
                 category="UNPLANNED",
                 reason="Film Sıkışması ve Bıçak Temizliği",
-                duration_min=10.0,
+                duration_min=Decimal("10.00"),
                 root_cause_notes=f"Kronik besleme hatası tekrar {i}"
             )
             db.add(dt_micro)
 
-        # 5.3. Senaryo 12: Hedef Üretim Altında Kalma (<%85 Attainment)
+        pr_under_id = f"PR-UNDER-01-{rid}"
         pr_under = ProductionRecord(
-            id="PR-UNDER-01",
+            id=pr_under_id,
             batch_id=ubatch.id,
             tenant_id=mfg_tenant.id,
             record_date=ref_date,
@@ -668,19 +666,19 @@ def generate_comprehensive_test_data(target_engine, target_session):
             machine_code="MAK-PAK-01",
             product_code="PRD-EZN-01",
             product_name="Ezine Klasik Beyaz Peynir (Vakumlu 500g)",
-            planned_qty=1000.0,
-            actual_qty=720.0,  # Attainment: %72.0 (< 85% -> CRITICAL)
-            good_qty=680.0,
-            scrap_qty=40.0,
-            planned_runtime_min=480.0,
-            actual_runtime_min=360.0,
+            planned_qty=Decimal("1000.000"),
+            actual_qty=Decimal("720.000"),
+            good_qty=Decimal("680.000"),
+            scrap_qty=Decimal("40.000"),
+            planned_runtime_min=Decimal("480.00"),
+            actual_runtime_min=Decimal("360.00"),
             raw_extra={"recipe_code": "REC-EZN-VAK-01"}
         )
         db.add(pr_under)
 
-        # 5.4. Senaryo 13: Reçete ve Sarfiyat Sapması (%14 fazla hammadde sarfiyatı)
+        pr_recipe_id = f"PR-RECIPE-01-{rid}"
         pr_recipe_var = ProductionRecord(
-            id="PR-RECIPE-01",
+            id=pr_recipe_id,
             batch_id=ubatch.id,
             tenant_id=mfg_tenant.id,
             record_date=ref_date,
@@ -689,24 +687,24 @@ def generate_comprehensive_test_data(target_engine, target_session):
             machine_code="MAK-MAY-01",
             product_code="PRD-KAS-01",
             product_name="Kars Eski Kaşar Peyniri (Kelle)",
-            planned_qty=500.0,
-            actual_qty=510.0,
-            good_qty=500.0,
-            scrap_qty=10.0,
-            planned_runtime_min=480.0,
-            actual_runtime_min=480.0,
+            planned_qty=Decimal("500.000"),
+            actual_qty=Decimal("510.000"),
+            good_qty=Decimal("500.000"),
+            scrap_qty=Decimal("10.000"),
+            planned_runtime_min=Decimal("480.00"),
+            actual_runtime_min=Decimal("480.00"),
             raw_extra={
                 "recipe_code": "REC-KAS-KEL-01",
                 "standard_milk_per_kg": 10.5,
-                "actual_milk_per_kg": 12.0,  # %14.2 sapma
+                "actual_milk_per_kg": 12.0,
                 "variance_reason": "Süt yağ ve kuru madde oranındaki mevsimsel düşüklük"
             }
         )
         db.add(pr_recipe_var)
 
-        # 5.5. Senaryo 14: Yüksek Iskarta / Kalite Reddi (Scrap > %10)
+        pr_scrap_id = f"PR-SCRAP-01-{rid}"
         pr_scrap = ProductionRecord(
-            id="PR-SCRAP-01",
+            id=pr_scrap_id,
             batch_id=ubatch.id,
             tenant_id=mfg_tenant.id,
             record_date=ref_date,
@@ -715,41 +713,40 @@ def generate_comprehensive_test_data(target_engine, target_session):
             machine_code="MAK-KES-01",
             product_code="PRD-PAS-01",
             product_name="Kayseri Çemenli Dilimli Pastırma",
-            planned_qty=300.0,
-            actual_qty=280.0,
-            good_qty=238.0,
-            scrap_qty=42.0,  # Scrap Rate: 42/280 = %15.0 (Eşik: %3.5)
-            planned_runtime_min=480.0,
-            actual_runtime_min=450.0,
+            planned_qty=Decimal("300.000"),
+            actual_qty=Decimal("280.000"),
+            good_qty=Decimal("238.000"),
+            scrap_qty=Decimal("42.000"),
+            planned_runtime_min=Decimal("480.00"),
+            actual_runtime_min=Decimal("450.00"),
             raw_extra={"defect_type": "Dilim Kalınlığı ve Çemen Dağılması"}
         )
         db.add(pr_scrap)
 
-        # 5.6. Senaryo 15: Sevkiyat Gecikmesi (Delayed Order)
         ord_delayed = OrderRecord(
-            id="ORD-DEL-01",
+            id=f"ORD-DEL-01-{rid}",
             batch_id=ubatch.id,
             tenant_id=mfg_tenant.id,
-            order_no="SIP-202611-101",
+            order_no=f"SIP-101-{rid}",
             customer_name="Gurme Şarküteri Gıda Dağıtım A.Ş.",
             product_code="PRD-EZN-01",
-            order_qty=250.0,
-            delivered_qty=0.0,
-            planned_delivery_date=ref_date - timedelta(days=2),  # 2 gün önce teslim edilmeliydi!
+            order_qty=Decimal("250.000"),
+            delivered_qty=Decimal("0.000"),
+            planned_delivery_date=ref_date - timedelta(days=2),
             actual_delivery_date=None,
             status="DELAYED"
         )
         db.add(ord_delayed)
 
         ord_ontime = OrderRecord(
-            id="ORD-ONT-01",
+            id=f"ORD-ONT-01-{rid}",
             batch_id=ubatch.id,
             tenant_id=mfg_tenant.id,
-            order_no="SIP-202611-102",
+            order_no=f"SIP-102-{rid}",
             customer_name="Gurme Şarküteri Gıda Dağıtım A.Ş.",
             product_code="PRD-KAS-01",
-            order_qty=100.0,
-            delivered_qty=100.0,
+            order_qty=Decimal("100.000"),
+            delivered_qty=Decimal("100.000"),
             planned_delivery_date=ref_date,
             actual_delivery_date=ref_date,
             status="DELIVERED"
@@ -757,13 +754,14 @@ def generate_comprehensive_test_data(target_engine, target_session):
         db.add(ord_ontime)
 
         # =========================================================================
-        # 6. İZOLASYON KİRACISI VERİLERİ (T-OTHER - Cross Tenant Test İspatı)
+        # 6. İZOLASYON KİRACISI VERİLERİ (Cross-Tenant Test İspatı)
         # =========================================================================
+        other_batch_id = f"LOT-OTHER-99-{rid}"
         other_batch = ProductBatch(
-            id="LOT-OTHER-99",
+            id=other_batch_id,
             tenant_id=other_tenant.id,
-            branch_id="BR-OTHER-01",
-            product_id="PRD-EZN-01",
+            branch_id=other_br.id,
+            product_id=other_prod.id,
             batch_code="LOT-RAKIP-999",
             received_date=ref_date,
             expiration_date=ref_date + timedelta(days=30),
@@ -775,79 +773,123 @@ def generate_comprehensive_test_data(target_engine, target_session):
         db.add(other_batch)
 
         db.commit()
-        print("\n[+] Tüm test kayıtları başarıyla veritabanına işlendi.")
+        print("\n[+] Tüm test kayıtları başarıyla izole test veritabanına işlendi.")
 
-        # =========================================================================
-        # 7. JSON FİKSTÜRLERİNE DIŞA AKTARIM
-        # =========================================================================
-        retail_export = {
-            "tenant": {"id": ret_tenant.id, "name": ret_tenant.name, "code": ret_tenant.code},
-            "branches": [
-                {"id": b.id, "code": b.code, "name": b.name, "target": str(b.target_daily_turnover)}
-                for b in branches.values()
-            ],
-            "products_count": len(products),
-            "batches_generated": 9,
-            "sample_date": ref_date.isoformat(),
-            "reference_kpis": {
-                "kadikoy_gross_turnover": "70000.00",
-                "kadikoy_target": "55000.00",
-                "kadikoy_attainment_pct": "127.27",
-                "kadikoy_spoilage_cost": "1792.27"
+        if write_fixtures:
+            retail_export = {
+                "run_id": rid,
+                "tenant": {"id": ret_tenant.id, "name": ret_tenant.name, "code": ret_tenant.code},
+                "branches": [
+                    {"id": b.id, "code": b.code, "name": b.name, "target": str(b.target_daily_turnover)}
+                    for b in branches.values()
+                ],
+                "products_count": len(products),
+                "batches_generated": 9,
+                "sample_date": ref_date.isoformat(),
+                "reference_kpis": {
+                    "kadikoy_gross_turnover": "70000.00",
+                    "kadikoy_target": "55000.00",
+                    "kadikoy_attainment_pct": "127.27",
+                    "kadikoy_spoilage_cost": "1792.27"
+                }
             }
-        }
-        with open(TRANSFORMED_DIR / "retail_test_fixtures.json", "w", encoding="utf-8") as f:
-            json.dump(retail_export, f, indent=2, ensure_ascii=False)
+            with open(TRANSFORMED_DIR / "retail_test_fixtures.json", "w", encoding="utf-8") as f:
+                json.dump(retail_export, f, indent=2, ensure_ascii=False)
 
-        mfg_export = {
-            "tenant": {"id": mfg_tenant.id, "name": mfg_tenant.name},
-            "upload_batch": ubatch.id,
-            "machines": ["MAK-PAK-01", "MAK-KES-01", "MAK-MAY-01"],
-            "downtimes_count": 9,
-            "total_downtime_min": 200.0,
-            "delayed_orders": 1,
-            "reference_kpis": {
-                "packaging_planned": 1000.0,
-                "packaging_actual": 720.0,
-                "packaging_attainment_pct": 72.0,
-                "slicing_scrap_pct": 15.0
+            mfg_export = {
+                "run_id": rid,
+                "tenant": {"id": mfg_tenant.id, "name": mfg_tenant.name},
+                "upload_batch": ubatch.id,
+                "machines": ["MAK-PAK-01", "MAK-KES-01", "MAK-MAY-01"],
+                "downtimes_count": 9,
+                "total_downtime_min": 200.0,
+                "delayed_orders": 1,
+                "reference_kpis": {
+                    "packaging_planned": 1000.0,
+                    "packaging_actual": 720.0,
+                    "packaging_attainment_pct": 72.0,
+                    "slicing_scrap_pct": 15.0
+                }
             }
-        }
-        with open(TRANSFORMED_DIR / "manufacturing_test_fixtures.json", "w", encoding="utf-8") as f:
-            json.dump(mfg_export, f, indent=2, ensure_ascii=False)
+            with open(TRANSFORMED_DIR / "manufacturing_test_fixtures.json", "w", encoding="utf-8") as f:
+                json.dump(mfg_export, f, indent=2, ensure_ascii=False)
 
-        print(f"[+] Fikstürler kaydedildi: {TRANSFORMED_DIR}")
+        return {
+            "run_id": rid,
+            "mfg_tenant_id": mfg_tid,
+            "ret_tenant_id": ret_tid,
+            "other_tenant_id": other_tid,
+            "run_tenant_ids": {mfg_tid, ret_tid, other_tid},
+            "branch_ids": {
+                "KADIKOY": kdk_id,
+                "BESIKTAS": bsk_id,
+                "BAKIRKOY": bkr_id,
+                "OTHER": other_br_id,
+            },
+            "product_ids": {k: v.id for k, v in products.items()},
+            "batch_ids": {
+                "LOT-EZN-01": b1.id,
+                "LOT-KAS-01": b2.id,
+                "LOT-PAS-01": b3.id,
+                "LOT-SUC-01": b4.id,
+                "LOT-ZYT-CRIT": b_crit.id,
+                "LOT-AMB-OVER": b_over.id,
+                "LOT-MEZ-WARN": b_skt_warn.id,
+                "LOT-SUT-EXP": b_skt_exp.id,
+                "LOT-EZN-HIKE": b_cost_hike.id,
+                "LOT-OTHER-99": other_batch_id,
+            },
+            "downtime_ids": {
+                "DT-AI4I-01": dt_hdf_id,
+                "chronic": chronic_ids,
+            },
+            "production_ids": {
+                "PR-UNDER-01": pr_under_id,
+                "PR-RECIPE-01": pr_recipe_id,
+                "PR-SCRAP-01": pr_scrap_id,
+            },
+        }
 
     except Exception as e:
         db.rollback()
         print(f"[!] HATA OLUŞTU: {e}")
         raise
-    finally:
-        db.close()
 
 
 if __name__ == "__main__":
     import argparse
-    parser = argparse.ArgumentParser(description="SabahBrifingiAI — Tam Test Veri Paketi Üreticisi")
+    parser = argparse.ArgumentParser(description="SabahBrifingiAI — İzole Test Veri Paketi Üreticisi")
     parser.add_argument(
         "--db-path",
         default=None,
-        help="Test veritabanı dosya yolu (Varsayılan: In-Memory SQLite). Örn: data/test_data/sabah_test.db"
+        help="İzole test dizini (data/test_data/isolated_dbs) içinde YENİ fiziksel test DB dosya yolu. Varsayılan: SQLite :memory:"
+    )
+    parser.add_argument(
+        "--physical",
+        action="store_true",
+        help="İzole test dizininde benzersiz yeni bir fiziksel SQLite test DB dosyası oluşturur."
     )
     args = parser.parse_args()
 
-    # Ortam değişkeni zorunluluğu: SABAH_ENV=test olmalıdır
-    if os.getenv("SABAH_ENV") != "test":
+    # Ortam değişkeni zorunluluğu: SABAH_ENV=test olmalıdır (kod içinde otomatik ayarlanmaz!)
+    if (os.getenv("SABAH_ENV") or "").strip().lower() != "test":
         print("\n" + "=" * 80)
-        print("🚨 GÜVENLİK ENGELİ: Test Veri Üreticisi Reddedildi!")
-        print("Bu araç yalnızca test ortamında çalıştırılabilir (SABAH_ENV=test).")
+        print("GÜVENLİK ENGELİ: Test Veri Üreticisi Reddedildi!")
+        print("Bu araç yalnızca açıkça tanımlanmış test ortamında çalıştırılabilir (SABAH_ENV=test).")
         print("Üretim veya geliştirme ortamında çalıştırılması kesinlikle engellenmiştir.")
-        print("\nÇalıştırmak için lütfen test ortam değişkenini belirleyiniz:")
+        print("\nÇalıştırmak için:")
         print("  PowerShell: $env:SABAH_ENV='test'; .venv\\Scripts\\python scripts\\generate_comprehensive_test_package.py")
         print("=" * 80 + "\n")
         sys.exit(1)
 
-    target_path = args.db_path or str(ROOT / "data" / "test_data" / "sabah_test.db")
-    test_engine, TestSessionLocal = TestDatabaseGuard.create_safe_test_engine(db_path=target_path)
+    # Varsayılan: SQLite :memory: (physical=False ve db_path=None)
+    test_engine, TestSessionLocal = TestDatabaseGuard.create_safe_test_engine(
+        db_path=args.db_path,
+        physical=args.physical
+    )
     test_session = TestSessionLocal()
-    generate_comprehensive_test_data(target_engine=test_engine, target_session=test_session)
+    try:
+        generate_comprehensive_test_data(target_engine=test_engine, target_session=test_session)
+    finally:
+        test_session.close()
+        test_engine.dispose()

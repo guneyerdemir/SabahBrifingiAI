@@ -140,19 +140,48 @@ def test_api_sync_events_idempotency():
     product = db.query(Product).first()
     db.close()
 
-    ev_uuid = "sync-test-uuid-9999"
-    payload = {
+    # 1. POS olayı (SALES_CREATED) kesin olarak reddedilmeli ve satış kaydı oluşturmamalı
+    pos_payload = {
         "branch_id": branch.id,
         "events": [
             {
-                "event_uuid": ev_uuid,
+                "event_uuid": "pos-blocked-uuid-0001",
                 "branch_id": branch.id,
                 "sequence_no": 1,
                 "event_type": "SALES_CREATED",
                 "payload": {
                     "tenant_id": branch.tenant_id,
                     "branch_id": branch.id,
-                    "receipt_no": "SYNC-FIS-1",
+                    "receipt_no": "POS-FIS-1",
+                    "gross_amount": 350.0,
+                    "net_amount_ex_vat": 346.53,
+                    "vat_amount": 3.47,
+                    "items": []
+                }
+            }
+        ]
+    }
+    resp_pos = client.post("/api/retail/sync/events", json=pos_payload, headers=get_auth_headers())
+    assert resp_pos.status_code == 200
+    res_pos = resp_pos.json()
+    assert res_pos["processed_count"] == 0
+    assert res_pos["rejected_pos_count"] == 1
+    assert res_pos["results"][0]["status"] == "REJECTED_POS_FLOW"
+
+    # 2. ERP analiz veri aktarımı (ERP_SALES_IMPORT) idempotent olarak çalışmalı
+    ev_uuid = "sync-erp-import-uuid-9999"
+    erp_payload = {
+        "branch_id": branch.id,
+        "events": [
+            {
+                "event_uuid": ev_uuid,
+                "branch_id": branch.id,
+                "sequence_no": 2,
+                "event_type": "ERP_SALES_IMPORT",
+                "payload": {
+                    "tenant_id": branch.tenant_id,
+                    "branch_id": branch.id,
+                    "receipt_no": "ERP-BLG-1",
                     "gross_amount": 350.0,
                     "net_amount_ex_vat": 346.53,
                     "vat_amount": 3.47,
@@ -171,15 +200,14 @@ def test_api_sync_events_idempotency():
         ]
     }
 
-    # İlk gönderim -> Başarılı (processed_count == 1)
-    resp1 = client.post("/api/retail/sync/events", json=payload, headers=get_auth_headers())
+    resp1 = client.post("/api/retail/sync/events", json=erp_payload, headers=get_auth_headers())
     assert resp1.status_code == 200
     res1 = resp1.json()
     assert res1["processed_count"] == 1
     assert res1["already_processed_count"] == 0
 
-    # İkinci gönderim (Aynı paket tekrar yollandı) -> Idempotent koruması (already_processed_count == 1)
-    resp2 = client.post("/api/retail/sync/events", json=payload, headers=get_auth_headers())
+    # İkinci gönderim (Aynı paket tekrar yollandı) -> Idempotent koruması
+    resp2 = client.post("/api/retail/sync/events", json=erp_payload, headers=get_auth_headers())
     assert resp2.status_code == 200
     res2 = resp2.json()
     assert res2["processed_count"] == 0

@@ -44,8 +44,15 @@ def login(request: LoginRequest, db: Session = Depends(get_db)):
 
     if request.tenant_code:
         query = query.filter(RetailTenant.code == request.tenant_code)
-
-    user = query.filter(RetailUser.username == request.username).first()
+        user = query.filter(RetailUser.username == request.username).first()
+    else:
+        matched_users = query.filter(RetailUser.username == request.username).limit(2).all()
+        if len(matched_users) > 1:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Bu kullanıcı adı birden fazla işletmede kayıtlı. Lütfen şirket kodunu (tenant_code) belirtiniz."
+            )
+        user = matched_users[0] if matched_users else None
 
     if not user or not verify_password(request.password, user.hashed_password):
         raise HTTPException(

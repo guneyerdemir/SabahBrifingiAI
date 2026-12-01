@@ -35,8 +35,6 @@ from desktop.views.retail_briefing_view import RetailBriefingView
 from desktop.dialogs.upload_dialog import UploadDialog
 from desktop.dialogs.settings_dialog import SettingsDialog
 from desktop.dialogs.module_select_dialog import ModuleSelectDialog
-from desktop.dialogs.retail_spoilage_dialog import RetailSpoilageDialog
-from desktop.dialogs.retail_prep_dialog import RetailPrepDialog
 from backend.app.services.folder_watcher_service import FolderWatcherService
 
 
@@ -243,15 +241,14 @@ class MainWindow(QMainWindow):
         elif index == 9: # ERP / Excel İçe Aktar
             self._open_upload_dialog()
             self.sidebar._set_active_by_page_index(self.stack.currentIndex())
-        elif index == 7: # Fire & Zayiat
-            dlg = RetailSpoilageDialog(self)
-            dlg.spoilage_saved.connect(self._refresh_all_views)
-            dlg.exec()
-            self.sidebar._set_active_by_page_index(self.stack.currentIndex())
-        elif index == 8: # Kesim & Reçete Dönüşümü
-            dlg = RetailPrepDialog(self)
-            dlg.prep_saved.connect(self._refresh_all_views)
-            dlg.exec()
+        elif index in (7, 8):
+            # Manuel fire / kesim stok hareketi ekranları varsayılan salt okunur ürün kapsamı dışındadır
+            QMessageBox.information(
+                self,
+                "Salt Okunur Karar Destek Modu",
+                "Sabah Brifingi AI salt okunur bir yönetici karar destek sistemidir.\n"
+                "Fire ve hazırlık verileri mevcut ERP veya Excel/CSV içe aktarımından analiz amacıyla alınır."
+            )
             self.sidebar._set_active_by_page_index(self.stack.currentIndex())
         else:
             self.stack.setCurrentIndex(index)

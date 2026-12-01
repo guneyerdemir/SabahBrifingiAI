@@ -1,55 +1,163 @@
 """
 SabahBrifingiAI — Test Veritabanı Güvenliği ve İzolasyon Doğrulama Test Paketi (FAZ 2)
 
-Bu testler; üretim, geliştirme ve gerçek müşteri veritabanlarının test araçları tarafından
-asla hedeflenemeyeceğini, tenant filtreleme kurallarını ve otomatik güvenlik mekanizmalarını doğrular.
+Tüm 10 güvenlik kabul senaryosunu gerçek müşteri/üretim veritabanlarına hiç bağlanmadan doğrular:
+1. SQLite `:memory:` test bağlantısı -> Kabul
+2. Benzersiz ve izole test DB dosyası -> Kabul
+3. Üretim DB URL'si -> Reddedilmeli
+4. Geliştirme DB URL'si -> Reddedilmeli
+5. Mevcut müşteri DB dosyası -> Reddedilmeli
+6. Test dizini dışındaki DB dosyası -> Reddedilmeli
+7. Sembolik bağlantıyla test alanı dışına çıkış -> Reddedilmeli
+8. Test ortamı belirtilmemiş -> Reddedilmeli
+9. Aynı test tenant kimliğinin mevcut olması -> Güvenli şekilde reddedilmeli
+10. Yanlış tenant'a ait kayıtların silinmesi -> Engellenmeli
 """
 
 import os
+import uuid
 import pytest
 from pathlib import Path
 from decimal import Decimal
 from datetime import date, timedelta, datetime
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
+from unittest.mock import patch
 
 from backend.app.core.test_safety import TestDatabaseGuard, SecurityViolationError
-from backend.app.models.base import Base
+from backend.app.models.base import Base, engine as app_global_engine
 from backend.app.models.retail import (
     RetailTenant, Branch, VatRate, ProductCategory, Product, ProductBatch,
-    SalesTransaction, SalesItem, SalesItemBatchAllocation, SpoilageRecord
+    SalesTransaction, SalesItem
 )
 from scripts.generate_comprehensive_test_package import generate_comprehensive_test_data
 
 
-def test_production_db_url_is_strictly_rejected():
-    """Üretim veritabanı URL'si ile test çalıştırılmak istendiğinde SecurityViolationError fırlatılmalıdır."""
+def test_01_sqlite_memory_connection_accepted():
+    """1. Varsayılan SQLite :memory: test bağlantısı kabul edilmeli ve global engine'den ayrı olmalı."""
+    assert TestDatabaseGuard.validate_test_database("sqlite:///:memory:", env_name="test") is True
+    engine, SessionClass = TestDatabaseGuard.create_safe_test_engine()
+    try:
+        assert engine is not app_global_engine
+        assert TestDatabaseGuard.get_url_from_target(engine) == "sqlite:///:memory:"
+        db = SessionClass()
+        assert db.get_bind() is engine
+        db.close()
+    finally:
+        engine.dispose()
+
+
+def test_02_unique_isolated_physical_test_db_accepted():
+    """2. İzole test dizininde oluşturulan benzersiz yeni fiziksel test DB dosyası kabul edilmeli."""
+    unique_path = TestDatabaseGuard.generate_unique_test_db_path(prefix="sb_unit_test")
+    assert not unique_path.exists()
+    engine, SessionClass = TestDatabaseGuard.create_safe_test_engine(db_path=str(unique_path))
+    try:
+        Base.metadata.create_all(bind=engine)
+        assert unique_path.exists()
+        assert unique_path.resolve().is_relative_to(TestDatabaseGuard.ISOLATED_TEST_DB_DIR)
+    finally:
+        engine.dispose()
+        unique_path.unlink(missing_ok=True)
+
+
+def test_03_production_db_url_is_strictly_rejected():
+    """3. Üretim DB URL'si (adında test geçse bile!) gerçek bağlantı kurmadan reddedilmelidir."""
     prod_urls = [
         "sqlite:///data/storage/sabah_brifingi.db",
         "sqlite:///C:/SabahBrifingiAI/data/storage/sabah_brifingi.db",
-        "postgresql://user:pass@localhost:5432/sabah_production",
-        "sqlite:///production_live.db"
+        "sqlite:///data/test_data/isolated_dbs/test_sabah_brifingi.db",
+        "postgresql://user:pass@prod-db.internal:5432/sabah_production",
+        "postgresql://user:pass@localhost:5432/test_db",
+        "sqlite:///production_live.db",
     ]
     for url in prod_urls:
-        with pytest.raises(SecurityViolationError, match="Üretim veya geliştirme"):
+        with pytest.raises(SecurityViolationError):
             TestDatabaseGuard.validate_test_database(url, env_name="test")
 
+    # Uygulamanın global engine nesnesi de reddedilmeli
+    with pytest.raises(SecurityViolationError):
+        TestDatabaseGuard.validate_test_database(app_global_engine, env_name="test")
 
-def test_development_db_url_is_strictly_rejected():
-    """Geliştirme veritabanı URL'si ile test çalıştırılmak istendiğinde SecurityViolationError fırlatılmalıdır."""
+
+def test_04_development_db_url_is_strictly_rejected():
+    """4. Geliştirme DB URL'si reddedilmelidir."""
     dev_urls = [
         "sqlite:///dev.db",
         "sqlite:///data/development.db",
+        "sqlite:///data/test_data/isolated_dbs/dev_test.db",
         "sqlite:///musteri_kayitlari.db",
-        "sqlite:///gercek_magaza.db"
+        "sqlite:///gercek_magaza.db",
+        "postgresql://dev:dev@localhost:5432/sabah_dev",
     ]
     for url in dev_urls:
         with pytest.raises(SecurityViolationError):
             TestDatabaseGuard.validate_test_database(url, env_name="test")
 
 
-def test_missing_test_environment_is_rejected(monkeypatch):
-    """SABAH_ENV veya ENVIRONMENT 'test' olarak tanımlı değilse ve pytest bayrağı yoksa işlem reddedilmeli."""
+def test_05_existing_customer_or_existing_db_file_rejected():
+    """5. Mevcut müşteri DB dosyası veya üzerine yazılacak mevcut herhangi bir dosya reddedilmelidir."""
+    # Gerçek depolama dizinindeki müşteri dosyası (bağlantı kurmadan yol kontrolü)
+    customer_db = TestDatabaseGuard.PRODUCTION_STORAGE_DIR / "sabah_brifingi.db"
+    with pytest.raises(SecurityViolationError):
+        TestDatabaseGuard.create_safe_test_engine(db_path=str(customer_db))
+
+    # İzole dizin içinde dahi mevcut bir dosyanın üzerine yazma reddedilmeli
+    existing_file = TestDatabaseGuard.generate_unique_test_db_path(prefix="sb_existing_test")
+    existing_file.write_bytes(b"existing-content")
+    try:
+        with pytest.raises(SecurityViolationError, match="üzerine yazılması yasaktır"):
+            TestDatabaseGuard.create_safe_test_engine(db_path=str(existing_file))
+    finally:
+        existing_file.unlink(missing_ok=True)
+
+
+def test_06_db_outside_isolated_test_dir_rejected(tmp_path):
+    """6. Adında 'test' geçse dahi izole test dizini dışındaki DB dosyaları reddedilmelidir."""
+    outside_db = tmp_path / "completely_valid_name_test.db"
+    with pytest.raises(SecurityViolationError, match="izole test dizini"):
+        TestDatabaseGuard.create_safe_test_engine(db_path=str(outside_db))
+
+    # Path traversal ile izole dizinden kaçma girişimi
+    traversal_path = str(TestDatabaseGuard.ISOLATED_TEST_DB_DIR / ".." / ".." / "storage" / "escape_test.db")
+    with pytest.raises(SecurityViolationError, match="üst dizine geçiş"):
+        TestDatabaseGuard.create_safe_test_engine(db_path=traversal_path)
+
+
+def test_07_symlink_escape_outside_test_dir_rejected(tmp_path):
+    """7. Sembolik bağlantı (symlink) ile test alanı dışına çıkış kesin olarak reddedilmelidir."""
+    target_outside = tmp_path / "outside_secret.db"
+    target_outside.write_bytes(b"sensitive")
+
+    link_inside = TestDatabaseGuard.ISOLATED_TEST_DB_DIR / f"sb_symlink_{uuid.uuid4().hex[:8]}.db"
+    TestDatabaseGuard.ISOLATED_TEST_DB_DIR.mkdir(parents=True, exist_ok=True)
+
+    symlink_created = False
+    try:
+        os.symlink(str(target_outside), str(link_inside))
+        symlink_created = True
+    except (OSError, NotImplementedError):
+        symlink_created = False
+
+    if symlink_created:
+        try:
+            with pytest.raises(SecurityViolationError, match="Sembolik bağlantı"):
+                TestDatabaseGuard.create_safe_test_engine(db_path=str(link_inside))
+        finally:
+            link_inside.unlink(missing_ok=True)
+    else:
+        # Windows'ta symlink oluşturma ayrıcalığı yoksa islink & realpath simülasyonuyla doğrula
+        fake_link = TestDatabaseGuard.ISOLATED_TEST_DB_DIR / f"sb_symlink_{uuid.uuid4().hex[:8]}.db"
+        with patch("os.path.islink", side_effect=lambda p: str(p) == str(fake_link)):
+            with pytest.raises(SecurityViolationError, match="Sembolik bağlantı"):
+                TestDatabaseGuard.create_safe_test_engine(db_path=str(fake_link))
+
+        # realpath test alanı dışını gösterirse de reddedilmeli
+        with patch("os.path.realpath", side_effect=lambda p: str(target_outside) if str(fake_link) in str(p) else os.path.abspath(str(p))):
+            with pytest.raises(SecurityViolationError, match="izole test dizini"):
+                TestDatabaseGuard.create_safe_test_engine(db_path=str(fake_link))
+
+
+def test_08_missing_or_prod_test_environment_rejected(monkeypatch):
+    """8. Test ortamı belirtilmemişse veya prod/dev ise reddedilmeli ve SABAH_ENV otomatik ayarlanmamalı."""
     monkeypatch.delenv("SABAH_ENV", raising=False)
     monkeypatch.delenv("ENVIRONMENT", raising=False)
     monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
@@ -57,45 +165,47 @@ def test_missing_test_environment_is_rejected(monkeypatch):
     with pytest.raises(SecurityViolationError, match="yalnızca açıkça tanımlanmış TEST ortamında"):
         TestDatabaseGuard.validate_test_database("sqlite:///:memory:", env_name=None)
 
+    with pytest.raises(SecurityViolationError, match="yalnızca açıkça tanımlanmış TEST ortamında"):
+        TestDatabaseGuard.create_safe_test_engine()
 
-def test_unverified_db_name_without_test_keyword_is_rejected():
-    """Adında 'test' bulunmayan veya ':memory:' olmayan rastgele bir dosya adı reddedilmelidir."""
-    unverified_urls = [
-        "sqlite:///sirket_verisi.db",
-        "sqlite:///app_database.db",
-        "sqlite:///magaza_2026.db"
-    ]
-    for url in unverified_urls:
-        with pytest.raises(SecurityViolationError, match="Veritabanı adı test ortamına ait olarak doğrulanamadı"):
-            TestDatabaseGuard.validate_test_database(url, env_name="test")
+    # SABAH_ENV kod tarafından otomatik olarak 'test' yapılmamış olmalı!
+    assert os.getenv("SABAH_ENV") is None
 
-
-def test_real_client_tenant_cannot_be_manipulated_or_deleted():
-    """Gerçek müşteri kiracı kimliği verildiğinde silme veya manipülasyon izni kesinlikle verilmemelidir."""
-    real_tenant_ids = [
-        "T-CLIENT-001",
-        "MUSTERI-GURME-01",
-        "TENANT-REAL-CORP",
-        "T-CANLI"
-    ]
-    for tid in real_tenant_ids:
-        with pytest.raises(SecurityViolationError, match="Gerçek müşteri tenant'ı"):
-            TestDatabaseGuard.assert_tenant_is_test(tid)
+    # SABAH_ENV=production iken pytest içinde bile reddedilmeli
+    monkeypatch.setenv("SABAH_ENV", "production")
+    with pytest.raises(SecurityViolationError, match="Üretim veya geliştirme ortamında"):
+        TestDatabaseGuard.validate_test_database("sqlite:///:memory:", env_name="test")
 
 
-def test_generator_preserves_real_client_data_in_database(tmp_path):
-    """
-    Test veri üreticisi çalıştırıldığında, veritabanında var olan gerçek müşteri tenant verilerinin
-    asla silinmediğini ve zarar görmediğini doğrular.
-    """
-    # İzole test DB oluştur
-    test_db_file = tmp_path / "safety_test.db"
-    engine, Session = TestDatabaseGuard.create_safe_test_engine(db_path=str(test_db_file))
-    Base.metadata.create_all(bind=engine)
-    db = Session()
-
+def test_09_duplicate_test_tenant_id_safely_rejected():
+    """9. Aynı test tenant kimliği veritabanında zaten mevcutsa güvenli şekilde reddedilmelidir."""
+    engine, SessionClass = TestDatabaseGuard.create_safe_test_engine()
+    db = SessionClass()
+    fixed_run_id = "a1b2c3d4"
     try:
-        # 1. Gerçek Müşteri (Live / Real Client) Kayıtlarını Ekle
+        # İlk çalıştırma başarılı olmalı
+        ctx1 = generate_comprehensive_test_data(
+            target_engine=engine, target_session=db, run_id=fixed_run_id, write_fixtures=False
+        )
+        assert ctx1["ret_tenant_id"] == f"TEST-RUN-{fixed_run_id}-RET"
+
+        # Aynı run_id / aynı tenant ID ile ikinci çalıştırma REDDEDİLMELİ!
+        with pytest.raises(SecurityViolationError, match="zaten mevcut"):
+            generate_comprehensive_test_data(
+                target_engine=engine, target_session=db, run_id=fixed_run_id, write_fixtures=False
+            )
+    finally:
+        db.close()
+        engine.dispose()
+
+
+def test_10_wrong_or_real_tenant_deletion_blocked_and_data_preserved():
+    """10. Yanlış tenant'a veya gerçek müşteriye ait kayıtların silinmesi engellenmelidir."""
+    engine, SessionClass = TestDatabaseGuard.create_safe_test_engine()
+    Base.metadata.create_all(bind=engine)
+    db = SessionClass()
+    try:
+        # 1. Gerçek müşteri kaydı ekle
         real_tenant = RetailTenant(
             id="T-REAL-CLIENT-88",
             code="REAL_LEZZET",
@@ -103,7 +213,6 @@ def test_generator_preserves_real_client_data_in_database(tmp_path):
             tax_number="5556667778"
         )
         db.add(real_tenant)
-
         real_branch = Branch(
             id="BR-REAL-01",
             tenant_id=real_tenant.id,
@@ -113,111 +222,45 @@ def test_generator_preserves_real_client_data_in_database(tmp_path):
             is_active=True
         )
         db.add(real_branch)
-
-        real_vat = VatRate(name="Gerçek KDV", rate=Decimal("0.1000"))
-        db.add(real_vat)
-        db.flush()
-
-        real_cat = ProductCategory(
-            id="CAT-REAL-01",
-            tenant_id=real_tenant.id,
-            code="REAL_KAT",
-            name="Gerçek Kategori"
-        )
-        db.add(real_cat)
-
-        real_prod = Product(
-            id="PRD-REAL-01",
-            tenant_id=real_tenant.id,
-            category_id=real_cat.id,
-            barcode="8699999999",
-            sku_code="REAL-SKU",
-            name="Gerçek Müşteri Özel Peyniri",
-            unit="KG",
-            is_weighted=True,
-            shelf_life_days=60,
-            min_stock_level=Decimal("10.000"),
-            vat_rate_id=real_vat.id,
-            is_active=True
-        )
-        db.add(real_prod)
-        db.flush()
-
-        real_batch = ProductBatch(
-            id="LOT-REAL-01",
-            tenant_id=real_tenant.id,
-            branch_id=real_branch.id,
-            product_id=real_prod.id,
-            batch_code="LOT-REAL-2026",
-            received_date=date.today() - timedelta(days=5),
-            expiration_date=date.today() + timedelta(days=50),
-            initial_quantity=Decimal("200.000"),
-            current_quantity=Decimal("190.000"),
-            unit_cost_ex_vat=Decimal("300.00"),
-            is_active=True
-        )
-        db.add(real_batch)
-
-        real_tx = SalesTransaction(
-            id="TX-REAL-01",
-            tenant_id=real_tenant.id,
-            branch_id=real_branch.id,
-            receipt_no="REAL-REC-001",
-            transaction_uuid="UUID-REAL-001",
-            transaction_time=datetime.combine(date.today() - timedelta(days=1), datetime.min.time()),
-            gross_amount=Decimal("1500.00"),
-            net_amount_ex_vat=Decimal("1363.64"),
-            vat_amount=Decimal("136.36"),
-            status="COMPLETED"
-        )
-        db.add(real_tx)
-        db.flush()
-
-        real_item = SalesItem(
-            id="ITEM-REAL-01",
-            transaction_id=real_tx.id,
-            product_id=real_prod.id,
-            quantity=Decimal("5.000"),
-            unit="KG",
-            unit_price_inc_vat=Decimal("300.00"),
-            net_amount_ex_vat=Decimal("1363.64"),
-            vat_rate=Decimal("0.1000"),
-            total_cost_amount=Decimal("1500.00")
-        )
-        db.add(real_item)
         db.commit()
 
-        # 2. Şimdi Test Veri Paketini Bu Veritabanında Üret (Test verilerini temizleyip yeniden üretir)
-        generate_comprehensive_test_data(target_engine=engine, target_session=db)
+        # 2. İki ayrı test çalıştırması oluştur (benzersiz tenant ID'lerle)
+        ctx_run1 = generate_comprehensive_test_data(target_engine=engine, target_session=db, write_fixtures=False)
+        ctx_run2 = generate_comprehensive_test_data(target_engine=engine, target_session=db, write_fixtures=False)
 
-        # 3. Gerçek Müşteri Kayıtlarının KORUNDUĞUNU Doğrula
-        check_tenant = db.query(RetailTenant).filter_by(id="T-REAL-CLIENT-88").first()
-        check_branch = db.query(Branch).filter_by(id="BR-REAL-01").first()
-        check_batch = db.query(ProductBatch).filter_by(id="LOT-REAL-01").first()
-        check_tx = db.query(SalesTransaction).filter_by(id="TX-REAL-01").first()
-        check_item = db.query(SalesItem).filter_by(id="ITEM-REAL-01").first()
+        # 3a. Gerçek müşteri tenant'ı temizlenmeye çalışılırsa ENGELLENMELİ
+        with pytest.raises(SecurityViolationError, match="Gerçek müşteri veya geçersiz tenant"):
+            TestDatabaseGuard.cleanup_test_run_data(
+                db=db,
+                target_engine=engine,
+                tenant_ids_to_delete=["T-REAL-CLIENT-88"],
+                allowed_run_tenants=ctx_run1["run_tenant_ids"]
+            )
 
-        assert check_tenant is not None, "Gerçek müşteri tenant'ı silinmiş!"
-        assert check_branch is not None, "Gerçek müşteri şubesi silinmiş!"
-        assert check_batch is not None, "Gerçek müşteri partisi silinmiş!"
-        assert check_tx is not None, "Gerçek müşteri satış fişi silinmiş!"
-        assert check_item is not None, "Gerçek müşteri satış kalemi silinmiş!"
-        assert check_batch.current_quantity == Decimal("190.000"), "Gerçek müşteri stok miktarı değiştirilmiş!"
+        # 3b. Run 1 temizlik kapsamından Run 2'nin tenant'ı silinmeye çalışılırsa ENGELLENMELİ
+        with pytest.raises(SecurityViolationError, match="Yanlış veya başka bir çalıştırmaya ait tenant"):
+            TestDatabaseGuard.cleanup_test_run_data(
+                db=db,
+                target_engine=engine,
+                tenant_ids_to_delete=[ctx_run2["ret_tenant_id"]],
+                allowed_run_tenants=ctx_run1["run_tenant_ids"]
+            )
 
+        # 3c. Run 1'in kendi tenant'larını temizlemek başarılı olmalı ve Run 2 ile gerçek müşteriye DOKUNMAMALI
+        deleted = TestDatabaseGuard.cleanup_test_run_data(
+            db=db,
+            target_engine=engine,
+            tenant_ids_to_delete=ctx_run1["run_tenant_ids"],
+            allowed_run_tenants=ctx_run1["run_tenant_ids"]
+        )
+        assert deleted > 0
+
+        # Run 1 silinmiş olmalı
+        assert db.query(RetailTenant).filter_by(id=ctx_run1["ret_tenant_id"]).first() is None
+        # Run 2 ve Gerçek müşteri KORUNMUŞ olmalı
+        assert db.query(RetailTenant).filter_by(id=ctx_run2["ret_tenant_id"]).first() is not None
+        assert db.query(RetailTenant).filter_by(id="T-REAL-CLIENT-88").first() is not None
+        assert db.query(Branch).filter_by(id="BR-REAL-01").first() is not None
     finally:
         db.close()
         engine.dispose()
-
-
-def test_physical_test_db_automatic_backup(tmp_path):
-    """Fiziksel test veritabanı dosyasının temizlik/üretim öncesi otomatik yedeğinin alındığını doğrular."""
-    test_file = tmp_path / "sabah_test.db"
-    test_file.write_text("dummy sqlite header content for test", encoding="utf-8")
-
-    # Guard ile yedekleme çağrısı
-    backup_file = TestDatabaseGuard.backup_physical_test_db_if_exists(test_file)
-    assert backup_file is not None
-    assert backup_file.exists()
-    assert backup_file.parent.name == "backups"
-    assert backup_file.name.startswith("sabah_test_")
-    assert backup_file.suffix == ".bak"

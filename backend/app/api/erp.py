@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from backend.app.models.base import get_db
 from backend.app.core.auth import require_roles, AuthenticatedUser
 from backend.app.core.scheduler import automation_scheduler
+from backend.app.adapters.erp.security import mask_connection_string
 from backend.app.adapters.erp.implementations import (
     LogoErpAdapter,
     MikroErpAdapter,
@@ -81,7 +82,7 @@ def test_erp_connection(
         res = adapter.test_connection()
         return res
     except Exception as e:
-        return {"success": False, "message": str(e), "code": 500}
+        return {"success": False, "message": mask_connection_string(str(e)), "code": 500}
 
 
 @router.post("/inspect")
@@ -94,7 +95,7 @@ def inspect_erp_views(
         adapter = get_adapter(dto)
         return adapter.inspect()
     except Exception as e:
-        return {"all_views_ready": False, "error": str(e)}
+        return {"all_views_ready": False, "error": mask_connection_string(str(e))}
 
 
 @router.post("/sync")

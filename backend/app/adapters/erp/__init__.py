@@ -4,6 +4,7 @@ Sabah Brifingi AI — ERP Adaptörleri Paketi
 from backend.app.adapters.erp.security import (
     validate_read_only_query,
     validate_view_identifier,
+    validate_query_targets_allowed_views,
     enforce_connection_read_only,
     mask_connection_string,
     mask_headers,

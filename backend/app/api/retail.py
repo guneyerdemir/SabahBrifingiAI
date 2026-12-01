@@ -1,9 +1,10 @@
 """
-SabahBrifingiAI Retail Edition — Merkezi FastAPI Uç Noktaları
+SabahBrifingiAI Retail Edition — Merkezi FastAPI Uç Noktaları (Salt Okunur Karar Destek Mimarisi)
 - Sabah brifingi derleme ve A4 PDF çıktısı
-- Idempotent şube olay senkronizasyonu (`/api/retail/sync/events`)
-- Excel/CSV satış yükleme ve önizleme
-- Hızlı manuel satış, fire ve kesim/hazırlık API'leri
+- Salt okunur ERP analiz veri aktarımı (`/api/retail/sync/events` — yalnızca ERP_SALES_IMPORT / ERP_SPOILAGE_IMPORT)
+- Excel/CSV satış verisi önizleme ve analiz veritabanına içe aktarma (`/api/retail/upload/sales/*`)
+- POS, manuel satış, kasa mutabakatı (/reconcile), manuel fire (/spoilage) ve manuel kesim (/prep)
+  akışları ürün kapsamı dışında bırakılmıştır (403 Forbidden).
 """
 
 import shutil
@@ -12,24 +13,22 @@ from pathlib import Path
 from decimal import Decimal
 from datetime import date, datetime
 from typing import Dict, List, Any, Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Query, status
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
-from sqlalchemy import func
 
 from backend.app.models.base import get_db
 from backend.app.models.retail import (
-    RetailTenant, Branch, Product, ProductBatch, SalesTransaction, SalesItem,
-    SpoilageRecord, ProcessedEvent, OutboxEvent, AuditLog
+    RetailTenant, Branch, Product, SalesTransaction, SalesItem,
+    SpoilageRecord, ProcessedEvent
 )
 from backend.app.reporting.retail_briefing_generator import generate_retail_morning_briefing
 from backend.app.reporting.retail_ai_narrative import generate_retail_ai_narrative
 from backend.app.reporting.retail_pdf_exporter import export_retail_briefing_to_pdf
 from backend.app.adapters.retail_excel_adapter import RetailExcelAdapter
 from backend.app.analytics.retail_kpi_engine import allocate_sales_item_fefo
-from backend.app.analytics.atomic_prep_service import execute_cutting_prep, CuttingPrepError
 from backend.app.core.config import settings
 from backend.app.core.types import UnitConverter
 from backend.app.core.auth import (
@@ -40,6 +39,10 @@ from backend.app.core.auth import (
 )
 
 router = APIRouter(prefix="/retail", tags=["Retail Edition"])
+
+# İzinli salt okunur ERP analiz olay tipleri (POS/operasyonel olaylar hariç)
+ALLOWED_ERP_SYNC_EVENT_TYPES = {"ERP_SALES_IMPORT", "ERP_SPOILAGE_IMPORT"}
+DISABLED_POS_SYNC_EVENT_TYPES = {"SALES_CREATED", "SPOILAGE_LOGGED", "MANUAL_SALE", "POS_RECEIPT"}
 
 
 # --- Pydantic Şemaları ---
@@ -151,8 +154,10 @@ def sync_branch_events(
     db: Session = Depends(get_db)
 ):
     """
-    Şube yerel SQLite outbox kuyruğundan gelen olayları işleyen idempotent uç nokta.
-    Mükerrer gelen event_uuid'ler ikinci kez işletilmez.
+    ERP sisteminden alınan satış ve fire verilerini analiz veritabanına aktaran idempotent uç nokta.
+    - `SALES_CREATED` ve benzeri POS/operasyonel satış oluşturma olayları kesin olarak engellenir.
+    - Yalnızca `ERP_SALES_IMPORT` ve `ERP_SPOILAGE_IMPORT` salt okunur analiz aktarım olayları kabul edilir.
+    - Tüm kayıtlar oturumdaki doğrulanmış `tenant_id` ve `request.branch_id` ile sınırlandırılır.
     """
     if current_user.branch_id and current_user.branch_id != request.branch_id:
         raise HTTPException(
@@ -170,10 +175,36 @@ def sync_branch_events(
     processed_count = 0
     already_processed_count = 0
     quarantined_count = 0
+    rejected_pos_count = 0
     results = []
 
     for ev in request.events:
-        # 1. Idempotency Kontrolü
+        # 1. POS / Manuel Satış Oluşturma Olaylarını Kesin Olarak Reddet
+        ev_type_upper = (ev.event_type or "").strip().upper()
+        if ev_type_upper in DISABLED_POS_SYNC_EVENT_TYPES:
+            rejected_pos_count += 1
+            quarantined_count += 1
+            results.append({
+                "event_uuid": ev.event_uuid,
+                "status": "REJECTED_POS_FLOW",
+                "error": (
+                    f"SabahBrifingiAI bir POS / satış yazılımı değildir. "
+                    f"'{ev.event_type}' olayı ile operasyonel kayıt oluşturma devre dışı bırakılmıştır. "
+                    f"Analiz amaçlı ERP veri aktarımı için 'ERP_SALES_IMPORT' veya 'ERP_SPOILAGE_IMPORT' kullanınız."
+                )
+            })
+            continue
+
+        if ev_type_upper not in ALLOWED_ERP_SYNC_EVENT_TYPES:
+            quarantined_count += 1
+            results.append({
+                "event_uuid": ev.event_uuid,
+                "status": "QUARANTINED",
+                "error": f"Desteklenmeyen olay tipi: '{ev.event_type}'. İzin verilenler: {sorted(ALLOWED_ERP_SYNC_EVENT_TYPES)}"
+            })
+            continue
+
+        # 2. Idempotency Kontrolü
         exists = db.query(ProcessedEvent).filter(ProcessedEvent.event_uuid == ev.event_uuid).first()
         if exists:
             already_processed_count += 1
@@ -181,39 +212,50 @@ def sync_branch_events(
             continue
 
         try:
-            # 2. Olay Tipine Göre İşle
-            if ev.event_type == "SALES_CREATED":
-                # Satış işlemi
-                p = ev.payload
-                is_offline = p.get("is_offline", False) or (p.get("status") == "PENDING")
-                tx_status = "PENDING" if is_offline else p.get("status", "SETTLED")
-                tx_notes = "Offline Kayıt - Merkeze Aktarıldı (Doğrulama Bekliyor)" if is_offline else p.get("notes")
+            p = ev.payload or {}
 
+            # Payload tenant/branch manipülasyonuna karşı çapraz doğrulama
+            if p.get("tenant_id") and p.get("tenant_id") != tenant_id:
+                raise ValueError("Payload tenant_id, oturum kiracısı ile uyuşmuyor.")
+            if p.get("branch_id") and p.get("branch_id") != request.branch_id:
+                raise ValueError("Payload branch_id, hedef şube ile uyuşmuyor.")
+            if ev.branch_id != request.branch_id:
+                raise ValueError("Olay branch_id, istek şubesi ile uyuşmuyor.")
+
+            if ev_type_upper == "ERP_SALES_IMPORT":
+                # Salt okunur ERP satış verisinin analiz veritabanına aktarımı
                 tx = SalesTransaction(
-                    tenant_id=p["tenant_id"],
-                    branch_id=p["branch_id"],
-                    receipt_no=p["receipt_no"],
+                    tenant_id=tenant_id,
+                    branch_id=request.branch_id,
+                    receipt_no=str(p["receipt_no"]),
                     transaction_uuid=ev.event_uuid,
                     cashier_id=p.get("cashier_id"),
                     transaction_time=datetime.fromisoformat(p["transaction_time"]) if "transaction_time" in p else datetime.utcnow(),
-                    payment_method=p.get("payment_method", "CREDIT_CARD"),
+                    payment_method=p.get("payment_method", "ERP_SUMMARY"),
                     gross_amount=Decimal(str(p["gross_amount"])),
                     discount_amount=Decimal(str(p.get("discount_amount", 0.0))),
                     net_amount_ex_vat=Decimal(str(p["net_amount_ex_vat"])),
                     vat_amount=Decimal(str(p["vat_amount"])),
                     total_cost_amount=Decimal("0.00"),
-                    status=tx_status,
-                    data_source="OFFLINE_QUEUE" if is_offline else "MANUAL_ENTRY",
-                    notes=tx_notes
+                    status="COMPLETED",
+                    data_source="ERP_IMPORT",
+                    notes=p.get("notes") or "ERP salt okunur analiz aktarımı"
                 )
                 db.add(tx)
                 db.flush()
 
                 tx_cogs = Decimal("0.00")
                 for it in p.get("items", []):
+                    prod = db.query(Product).filter(
+                        Product.id == it["product_id"],
+                        Product.tenant_id == tenant_id
+                    ).first()
+                    if not prod:
+                        raise ValueError(f"Ürün ({it['product_id']}) bu işletmeye ait değil veya bulunamadı.")
+
                     item = SalesItem(
                         transaction_id=tx.id,
-                        product_id=it["product_id"],
+                        product_id=prod.id,
                         quantity=Decimal(str(it["quantity"])),
                         unit=it.get("unit", "KG"),
                         unit_price_inc_vat=Decimal(str(it["unit_price_inc_vat"])),
@@ -225,11 +267,11 @@ def sync_branch_events(
                     db.add(item)
                     db.flush()
 
-                    # FEFO Tahsisi
+                    # Analitik maliyet (COGS/FEFO) hesaplaması
                     allocs, item_cost, unalloc = allocate_sales_item_fefo(
                         db=db,
-                        branch_id=p["branch_id"],
-                        product_id=it["product_id"],
+                        branch_id=request.branch_id,
+                        product_id=prod.id,
                         required_qty=Decimal(str(it["quantity"])),
                         sales_item_id=item.id,
                         event_uuid=ev.event_uuid,
@@ -240,21 +282,27 @@ def sync_branch_events(
 
                 tx.total_cost_amount = tx_cogs
 
-            elif ev.event_type == "SPOILAGE_LOGGED":
-                p = ev.payload
-                loss = Decimal(str(p["quantity"])) * Decimal(str(p["unit_cost"]))
-                loss = UnitConverter.round_currency(loss)
+            elif ev_type_upper == "ERP_SPOILAGE_IMPORT":
+                # ERP kaynaklı fire verisinin analiz veritabanına salt okunur aktarımı
+                prod = db.query(Product).filter(
+                    Product.id == p["product_id"],
+                    Product.tenant_id == tenant_id
+                ).first()
+                if not prod:
+                    raise ValueError(f"Ürün ({p['product_id']}) bu işletmeye ait değil veya bulunamadı.")
+
+                loss = UnitConverter.round_currency(Decimal(str(p["quantity"])) * Decimal(str(p["unit_cost"])))
                 sp = SpoilageRecord(
-                    tenant_id=p["tenant_id"],
-                    branch_id=p["branch_id"],
-                    product_id=p["product_id"],
+                    tenant_id=tenant_id,
+                    branch_id=request.branch_id,
+                    product_id=prod.id,
                     batch_id=p.get("batch_id"),
                     quantity=Decimal(str(p["quantity"])),
                     unit_cost=Decimal(str(p["unit_cost"])),
                     total_loss_amount=loss,
-                    reason=p.get("reason", "SPOILAGE"),
-                    is_prep_loss=False,
-                    notes=p.get("notes")
+                    reason=p.get("reason", "ERP_SPOILAGE"),
+                    is_prep_loss=bool(p.get("is_prep_loss", False)),
+                    notes=p.get("notes") or "ERP fire verisi analiz aktarımı"
                 )
                 db.add(sp)
 
@@ -263,15 +311,13 @@ def sync_branch_events(
                 event_uuid=ev.event_uuid,
                 branch_id=request.branch_id,
                 sequence_no=ev.sequence_no,
-                event_type=ev.event_type
+                event_type=ev_type_upper
             )
             db.add(proc)
 
             # Şube son senkronizasyon zamanını güncelle
-            branch = db.query(Branch).filter(Branch.id == request.branch_id).first()
-            if branch:
-                branch.last_sync_at = datetime.utcnow()
-                branch.sync_status = "HEALTHY"
+            branch.last_sync_at = datetime.utcnow()
+            branch.sync_status = "HEALTHY"
 
             db.commit()
             processed_count += 1
@@ -291,11 +337,12 @@ def sync_branch_events(
         "processed_count": processed_count,
         "already_processed_count": already_processed_count,
         "quarantined_count": quarantined_count,
+        "rejected_pos_count": rejected_pos_count,
         "results": results
     }
 
 
-@router.post("/transactions/{transaction_uuid}/reconcile")
+@router.post("/transactions/{transaction_uuid}/reconcile", deprecated=True)
 def reconcile_sales_transaction(
     transaction_uuid: str,
     tenant_id: str = Depends(get_current_tenant_id),
@@ -303,35 +350,39 @@ def reconcile_sales_transaction(
     db: Session = Depends(get_db)
 ):
     """
-    Offline/tahmini olarak gelen PENDING satış kaydını merkezde doğrular ve SETTLED yapar.
-    Yalnızca ADMIN yetkisindeki yöneticiler tarafından yürütülebilir.
+    ÜRÜN KAPSAMINDAN ÇIKARILDI:
+    SabahBrifingiAI bir POS veya kasa mutabakat yazılımı değildir.
+    Satış işlemlerini kesinleştiren mutabakat (/reconcile) akışı devre dışı bırakılmıştır.
     """
-    tx = db.query(SalesTransaction).filter(
-        SalesTransaction.transaction_uuid == transaction_uuid,
-        SalesTransaction.tenant_id == tenant_id
-    ).first()
-    if not tx:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Satış kaydı bulunamadı veya bu işletmeye ait değil."
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail=(
+            "SabahBrifingiAI bir POS / kasa mutabakat yazılımı değildir. "
+            "Satış işlemini kesinleştirme (/reconcile) akışı ürün kapsamından çıkarılmıştır."
         )
-    if tx.status == "SETTLED":
-        return {"status": "ALREADY_SETTLED", "transaction_uuid": transaction_uuid}
-
-    tx.status = "SETTLED"
-    tx.notes = f"Merkezde onaylandı ve kesinleşti (Onaylayan: {current_user.username})"
-
-    audit = AuditLog(
-        tenant_id=tenant_id,
-        user_id=current_user.id,
-        action="TRANSACTION_RECONCILED",
-        entity_type="SalesTransaction",
-        entity_id=tx.id,
-        details={"transaction_uuid": transaction_uuid, "gross_amount": str(tx.gross_amount)}
     )
-    db.add(audit)
-    db.commit()
-    return {"status": "SUCCESS", "transaction_uuid": transaction_uuid, "new_status": "SETTLED"}
+
+
+def _save_temp_upload_with_limit(file: UploadFile, suffix: str) -> Path:
+    """Yüklenen dosyayı MAX_UPLOAD_SIZE_MB sınırını denetleyerek geçici dosyaya yazar."""
+    max_bytes = settings.MAX_UPLOAD_SIZE_MB * 1024 * 1024
+    total_bytes = 0
+    tmp = tempfile.NamedTemporaryFile(delete=False, suffix=suffix)
+    tmp_path = Path(tmp.name)
+    try:
+        with tmp:
+            while chunk := file.file.read(1024 * 1024):
+                total_bytes += len(chunk)
+                if total_bytes > max_bytes:
+                    raise HTTPException(
+                        status_code=413,
+                        detail=f"Dosya boyutu {settings.MAX_UPLOAD_SIZE_MB} MB sınırını aşıyor."
+                    )
+                tmp.write(chunk)
+        return tmp_path
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
 
 
 @router.post("/upload/sales/preview")
@@ -339,14 +390,12 @@ def upload_sales_preview(
     file: UploadFile = File(...),
     current_user: AuthenticatedUser = Depends(require_roles(["ADMIN", "MANAGER", "OPERATOR"]))
 ):
-    """Excel veya CSV satış dosyasını okur, sütunları eşler ve önizleme sunar."""
-    suffix = Path(file.filename).suffix.lower()
+    """Excel veya CSV satış dosyasını okur, sütunları eşler ve salt okunur analiz önizlemesi sunar."""
+    suffix = Path(file.filename or "").suffix.lower()
     if suffix not in [".xlsx", ".xls", ".csv"]:
         raise HTTPException(status_code=400, detail="Yalnızca .xlsx, .xls ve .csv dosyaları kabul edilir.")
 
-    with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
-        shutil.copyfileobj(file.file, tmp)
-        tmp_path = Path(tmp.name)
+    tmp_path = _save_temp_upload_with_limit(file, suffix)
 
     try:
         preview = RetailExcelAdapter.parse_and_validate(tmp_path)
@@ -364,21 +413,25 @@ def confirm_sales_upload(
     current_user: AuthenticatedUser = Depends(require_roles(["ADMIN", "MANAGER", "OPERATOR"])),
     db: Session = Depends(get_db)
 ):
-    """Önizlemesi onaylanan Excel/CSV dosyasını FEFO ile veritabanına işler."""
+    """
+    Önizlemesi onaylanan Excel/CSV satış verisini YALNIZCA yerel analiz veritabanına aktarır.
+    Kaynak ERP'ye yazmaz; satış fişi, kasa hareketi, fatura veya tahsilat oluşturmaz.
+    """
     if current_user.branch_id and current_user.branch_id != branch_id:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"Yetkisiz şube: Yalnızca yetkili olduğunuz şube ({current_user.branch_id}) için veri yükleyebilirsiniz."
         )
 
+    suffix = Path(file.filename or "").suffix.lower()
+    if suffix not in [".xlsx", ".xls", ".csv"]:
+        raise HTTPException(status_code=400, detail="Yalnızca .xlsx, .xls ve .csv dosyaları kabul edilir.")
+
     branch = db.query(Branch).filter(Branch.id == branch_id, Branch.tenant_id == tenant_id).first()
     if not branch:
         raise HTTPException(status_code=404, detail="Belirtilen şube bulunamadı veya işletmenize ait değil.")
 
-    suffix = Path(file.filename).suffix.lower()
-    with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
-        shutil.copyfileobj(file.file, tmp)
-        tmp_path = Path(tmp.name)
+    tmp_path = _save_temp_upload_with_limit(file, suffix)
 
     try:
         parsed = RetailExcelAdapter.parse_and_validate(tmp_path)
@@ -387,9 +440,13 @@ def confirm_sales_upload(
             parsed_preview=parsed,
             tenant_id=tenant_id,
             branch_id=branch_id,
-            imported_by=current_user.username
+            imported_by=current_user.id
         )
-        return commit_res
+        return {
+            **commit_res,
+            "import_mode": "ANALYTICS_READ_ONLY_IMPORT",
+            "erp_write_performed": False
+        }
     finally:
         if tmp_path.exists():
             tmp_path.unlink()
@@ -403,10 +460,9 @@ def create_manual_sale(
     db: Session = Depends(get_db)
 ):
     """
+    ÜRÜN KAPSAMINDAN ÇIKARILDI:
     SabahBrifingiAI bir POS veya satış kayıt programı DEĞİLDİR.
     Manuel satış işlemi oluşturma kesin olarak devre dışı bırakılmıştır.
-    Satış verileri yalnızca mevcut ERP sisteminden veya Excel/CSV veri adaptörleri üzerinden
-    salt okunur analiz amacıyla içe aktarılabilir.
     """
     raise HTTPException(
         status_code=status.HTTP_403_FORBIDDEN,
@@ -418,103 +474,81 @@ def create_manual_sale(
     )
 
 
-@router.post("/spoilage")
+@router.post("/spoilage", deprecated=True)
 def create_spoilage_record(
     req: SpoilageEntryRequest,
     tenant_id: str = Depends(get_current_tenant_id),
     current_user: AuthenticatedUser = Depends(require_roles(["ADMIN", "MANAGER"])),
     db: Session = Depends(get_db)
 ):
-    """Tezgâh firesi veya SKT zayiatı analiz kaydını işler."""
+    """
+    VARSAYILAN ÜRÜN KAPSAMINDA DEVRE DIŞI:
+    SabahBrifingiAI salt okunur bir karar destek sistemidir; manuel stok/fire hareketi oluşturmaz.
+    Fire ve zayiat verileri mevcut ERP sisteminden analiz amacıyla salt okunur olarak alınır.
+    Mevcut stok defteri ve geçmiş fire kayıtları analiz için korunmaktadır.
+    """
     if req.tenant_id != tenant_id:
-        raise HTTPException(status_code=403, detail="Farklı bir işletme adına fire kaydı oluşturulamaz.")
-
+        raise HTTPException(status_code=403, detail="Farklı bir işletme adına işlem yapılamaz.")
     if current_user.branch_id and current_user.branch_id != req.branch_id:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"Yetkisiz şube: Yalnızca yetkili olduğunuz şube ({current_user.branch_id}) için fire analizi verisi ekleyebilirsiniz."
+            detail=f"Yetkisiz şube: Yalnızca yetkili olduğunuz şube ({current_user.branch_id}) için işlem yapabilirsiniz."
         )
 
-    branch = db.query(Branch).filter(Branch.id == req.branch_id, Branch.tenant_id == tenant_id).first()
-    if not branch:
-        raise HTTPException(status_code=404, detail="Şube bulunamadı veya işletmenize ait değil.")
-
-    loss = UnitConverter.round_currency(req.quantity * req.unit_cost)
-    notes = f"{req.notes or ''} [Analiz Kaydı: {current_user.username}]".strip()
-    sp = SpoilageRecord(
-        tenant_id=tenant_id,
-        branch_id=req.branch_id,
-        product_id=req.product_id,
-        batch_id=req.batch_id,
-        recorded_by_user_id=current_user.id,
-        quantity=req.quantity,
-        unit_cost=req.unit_cost,
-        total_loss_amount=loss,
-        reason=req.reason,
-        is_prep_loss=False,
-        notes=notes
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail=(
+            "SabahBrifingiAI salt okunur bir karar destek sistemidir. "
+            "Varsayılan ürün kapsamında manuel fire / operasyonel stok hareketi oluşturma devre dışı bırakılmıştır. "
+            "Fire verileri yalnızca ERP sisteminden salt okunur analiz amacıyla alınır."
+        )
     )
-    db.add(sp)
-    db.commit()
-    return {"status": "SUCCESS", "spoilage_id": sp.id, "loss_amount": loss}
 
 
-@router.post("/prep")
+@router.post("/prep", deprecated=True)
 def create_cutting_prep(
     req: CuttingPrepRequest,
     tenant_id: str = Depends(get_current_tenant_id),
     current_user: AuthenticatedUser = Depends(require_roles(["ADMIN", "MANAGER"])),
     db: Session = Depends(get_db)
 ):
-    """Atomik kesim ve porsiyonlama hazırlık analizi işlemini çalıştırır."""
+    """
+    VARSAYILAN ÜRÜN KAPSAMINDA DEVRE DIŞI:
+    SabahBrifingiAI salt okunur bir karar destek sistemidir; manuel kesim/hazırlık stok hareketi oluşturmaz.
+    Hazırlık ve dönüşüm verileri mevcut ERP sisteminden analiz amacıyla salt okunur olarak alınır.
+    """
     if req.tenant_id != tenant_id:
-        raise HTTPException(status_code=403, detail="Farklı bir işletme adına hazırlık kaydı oluşturulamaz.")
-
+        raise HTTPException(status_code=403, detail="Farklı bir işletme adına işlem yapılamaz.")
     if current_user.branch_id and current_user.branch_id != req.branch_id:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"Yetkisiz şube: Yalnızca yetkili olduğunuz şube ({current_user.branch_id}) için hazırlık analizi verisi ekleyebilirsiniz."
+            detail=f"Yetkisiz şube: Yalnızca yetkili olduğunuz şube ({current_user.branch_id}) için işlem yapabilirsiniz."
         )
 
-    branch = db.query(Branch).filter(Branch.id == req.branch_id, Branch.tenant_id == tenant_id).first()
-    if not branch:
-        raise HTTPException(status_code=404, detail="Şube bulunamadı veya işletmenize ait değil.")
-
-    try:
-        child_batch, prep_log = execute_cutting_prep(
-            db=db,
-            tenant_id=tenant_id,
-            branch_id=req.branch_id,
-            parent_batch_id=req.parent_batch_id,
-            child_product_id=req.child_product_id,
-            child_batch_code=req.child_batch_code,
-            parent_consumed_qty=req.parent_consumed_qty,
-            net_produced_qty=req.net_produced_qty,
-            expiration_date=req.expiration_date,
-            operator_user_id=current_user.id
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail=(
+            "SabahBrifingiAI salt okunur bir karar destek sistemidir. "
+            "Varsayılan ürün kapsamında manuel kesim/hazırlık stok hareketi oluşturma devre dışı bırakılmıştır. "
+            "Hazırlık verileri yalnızca ERP sisteminden salt okunur analiz amacıyla alınır."
         )
-        db.commit()
-        return {
-            "status": "SUCCESS",
-            "child_batch_id": child_batch.id,
-            "new_effective_unit_cost": child_batch.unit_cost_ex_vat,
-            "prep_loss_qty": prep_log.prep_loss_qty
-        }
-    except CuttingPrepError as e:
-        db.rollback()
-        raise HTTPException(status_code=400, detail=str(e))
+    )
 
 
 @router.get("/branches")
 def list_retail_branches(
     tenant_id: str = Depends(get_current_tenant_id),
+    current_user: AuthenticatedUser = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    """Şubeleri ve senkronizasyon durumlarını listeler."""
-    branches = db.query(Branch).filter(
+    """Şubeleri ve senkronizasyon durumlarını listeler (şube kısıtlı kullanıcılar kendi şubesini görür)."""
+    query = db.query(Branch).filter(
         Branch.tenant_id == tenant_id,
         Branch.is_active == True
-    ).order_by(Branch.code.asc()).all()
+    )
+    if current_user.branch_id:
+        query = query.filter(Branch.id == current_user.branch_id)
+    branches = query.order_by(Branch.code.asc()).all()
     return [
         {
             "id": b.id,
@@ -527,4 +561,3 @@ def list_retail_branches(
         }
         for b in branches
     ]
-

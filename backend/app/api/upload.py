@@ -78,7 +78,9 @@ async def confirm_and_import_data(
         raise HTTPException(status_code=400, detail="Geçersiz mappings JSON formatı.")
         
     safe_name = sanitize_filename(temp_file_name)
-    file_path = UPLOAD_TEMP_DIR / safe_name
+    file_path = (UPLOAD_TEMP_DIR / safe_name).resolve()
+    if not file_path.is_relative_to(UPLOAD_TEMP_DIR.resolve()):
+        raise HTTPException(status_code=400, detail="Geçersiz dosya yolu.")
     if not file_path.exists():
         raise HTTPException(status_code=404, detail="Yüklenen geçici dosya bulunamadı veya süresi doldu.")
         

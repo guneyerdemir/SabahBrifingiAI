@@ -15,7 +15,7 @@ from backend.app.reporting.briefing_generator import generate_morning_briefing
 from backend.app.reporting.ai_assistant import generate_ai_narrative
 from backend.app.reporting.pdf_exporter import export_briefing_to_pdf
 from backend.app.schemas.report import DailyBriefingReportDto, ReportListSummaryDto
-from backend.app.core.auth import require_roles
+from backend.app.core.auth import require_roles, AuthenticatedUser
 
 router = APIRouter(prefix="/reports", tags=["Reports"], dependencies=[Depends(require_roles(["ADMIN", "MANAGER", "READONLY"]))])
 
@@ -49,12 +49,21 @@ def get_latest_data_date(db: Session = Depends(get_db)):
 def generate_report_endpoint(
     target_date: Optional[str] = Query(None, description="YYYY-MM-DD formatında tarih (varsayılan: son veri tarihi)"),
     use_ai: bool = Query(False, description="Yapay zekâ doğal dil anlatımını etkinleştir"),
+    current_user: AuthenticatedUser = Depends(require_roles(["ADMIN", "MANAGER"])),
     db: Session = Depends(get_db)
 ):
     """
     Belirli bir gün için sabah brifingini hesaplar, sapmaları ve aksiyonları belirler
-    ve raporu veritabanına kaydeder.
+    ve raporu veritabanına kaydeder. Yalnızca ADMIN/MANAGER yetkisiyle çalıştırılabilir.
     """
+    return _generate_and_save_report(target_date=target_date, use_ai=use_ai, db=db)
+
+
+def _generate_and_save_report(
+    target_date: Optional[str],
+    use_ai: bool,
+    db: Session
+):
     tenant = get_manufacturing_tenant(db)
         
     # Tarihi belirle
@@ -221,7 +230,7 @@ def get_daily_report(target_date: str, db: Session = Depends(get_db)):
     report = db.query(DailyReport).filter(DailyReport.tenant_id == tenant.id, DailyReport.report_date == rep_date).first()
     if not report:
         # Eğer henüz oluşturulmamışsa otomatik üret
-        return generate_report_endpoint(target_date=target_date, use_ai=False, db=db)
+        return _generate_and_save_report(target_date=target_date, use_ai=False, db=db)
         
     # DTO'ya dönüştür
     kpis = [{
