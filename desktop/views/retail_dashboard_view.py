@@ -11,7 +11,7 @@ Kullanıcı Direktifine Göre Tam Yerleşim:
 from datetime import date
 from decimal import Decimal
 from PySide6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout
+    QWidget, QVBoxLayout, QHBoxLayout, QFrame, QLabel
 )
 from PySide6.QtCore import Qt
 
@@ -34,6 +34,20 @@ class RetailDashboardView(QWidget):
         main_layout = QVBoxLayout(self)
         main_layout.setContentsMargins(10, 6, 10, 8)
         main_layout.setSpacing(8)
+
+        # Stok / FEFO Maliyet Mutabakatı Uyarı Bandı (Yalnızca bekleyen belge varsa görünür)
+        self.recon_banner = QFrame()
+        self.recon_banner.setStyleSheet(
+            "QFrame { background-color: #451a03; border: 1px solid #f59e0b; border-radius: 6px; }"
+        )
+        rb_lay = QHBoxLayout(self.recon_banner)
+        rb_lay.setContentsMargins(12, 6, 12, 6)
+        self.recon_banner_lbl = QLabel("")
+        self.recon_banner_lbl.setWordWrap(True)
+        self.recon_banner_lbl.setStyleSheet("color: #fde68a; font-size: 11.5px; font-weight: 600;")
+        rb_lay.addWidget(self.recon_banner_lbl)
+        self.recon_banner.setVisible(False)
+        main_layout.addWidget(self.recon_banner)
 
         # ---------------------------------------------------------------------
         # 1. Satır: [Sol Üst: Ciro & Şube Kek Grafiği] + [Sağ Üst: SKT Yaklaşanlar]
@@ -71,17 +85,34 @@ class RetailDashboardView(QWidget):
         self.current_date = target_date
 
         try:
-            # 1. Sabah Brifingi Özeti (Ciro, Fiş, Sepet)
+            # 1. Sabah Brifingi Özeti (Ciro, Belge Sayısı, Ortalama İşlem, Mutabakat Durumu)
             briefing = DataService.get_retail_briefing(self.current_date)
             summary = briefing.get("chain_summary", {})
 
-            gross_val = float(summary.get("gross_turnover", Decimal("0.00")))
-            rcount = summary.get("receipt_count", 0)
-            avg_basket_val = float(summary.get("average_basket_size", Decimal("0.00")))
+            confirmed_gross = float(summary.get("gross_turnover", Decimal("0.00")))
+            confirmed_count = int(summary.get("receipt_count", 0))
+            recon_count = int(summary.get("reconciliation_required_count", 0))
+            recon_gross = float(summary.get("reconciliation_gross_turnover", Decimal("0.00")))
+
+            if recon_count > 0:
+                recon_fmt = summary.get("reconciliation_gross_turnover_formatted") or f"{recon_gross:,.2f} TL"
+                self.recon_banner_lbl.setText(
+                    f"⚠️ Stok / FEFO Maliyet Mutabakatı Bekliyor: {recon_count} satış belgesi ({recon_fmt} ciro) içeri aktarıldı "
+                    f"ancak eşleşen Mal Kabul / Stok partisi bulunmadığı için FEFO maliyeti (SMM) ve kâr henüz hesaplanamadı. "
+                    f"Kesinleşmiş kârlılık ve SKT analizi için 'Excel Yükle' üzerinden Mal Kabul / İrsaliye dosyasını yükleyiniz."
+                )
+                self.recon_banner.setVisible(True)
+            else:
+                self.recon_banner.setVisible(False)
+
+            # Toplam aktarılan ciroyu Dashboard kartında şeffaf göster (kesinleşmiş + mutabakat bekleyen)
+            display_gross = confirmed_gross + recon_gross
+            display_count = confirmed_count + recon_count
+            display_avg = (display_gross / display_count) if display_count > 0 else 0.0
 
             # 2. Şube Ciroları Kek Grafiği Verisi
             pie_data = DataService.get_retail_branch_turnover_pie(self.current_date)
-            self.card_turnover_pie.update_data(gross_val, rcount, avg_basket_val, pie_data)
+            self.card_turnover_pie.update_data(display_gross, display_count, display_avg, pie_data)
 
             # 3. SKT Yaklaşan Ürünler Listesi Verisi
             expiry_data = DataService.get_retail_expiry_risk_distribution()

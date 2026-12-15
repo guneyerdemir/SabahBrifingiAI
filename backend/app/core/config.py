@@ -3,7 +3,36 @@ import secrets
 import sys
 from pathlib import Path
 from pydantic_settings import BaseSettings, SettingsConfigDict
-from typing import Optional
+from typing import Optional, Mapping
+
+
+def resolve_data_dir(
+    is_frozen: Optional[bool] = None,
+    base_dir: Optional[Path] = None,
+    env: Optional[Mapping[str, str]] = None
+) -> Path:
+    """
+    Kalıcı uygulama veri klasörünü çözümler:
+    1. `SABAH_DATA_DIR` ortam değişkeni verilmişse onu kullanır.
+    2. Derlenmiş Windows EXE (frozen) modunda uygulama kurulum dizini dışında
+       kullanıcıya ait kalıcı veri dizinini (`%LOCALAPPDATA%\\SabahBrifingiAI\\data`) kullanır.
+    3. Kaynak kod (geliştirme) modunda proje kökü altındaki `data/` dizinini korur.
+    """
+    env_map = os.environ if env is None else env
+    override = (env_map.get("SABAH_DATA_DIR") or "").strip()
+    if override:
+        return Path(override).expanduser().resolve()
+
+    frozen = getattr(sys, "frozen", False) if is_frozen is None else bool(is_frozen)
+    if frozen:
+        local_app_data = (env_map.get("LOCALAPPDATA") or "").strip()
+        if local_app_data:
+            return Path(local_app_data) / "SabahBrifingiAI" / "data"
+        return Path.home() / "AppData" / "Local" / "SabahBrifingiAI" / "data"
+
+    root = base_dir if base_dir is not None else Path(__file__).resolve().parent.parent.parent.parent
+    return root / "data"
+
 
 # Eğer PyInstaller exe olarak çalışıyorsa exe'nin bulunduğu klasörü kök dizin yap
 if getattr(sys, "frozen", False):
@@ -13,7 +42,7 @@ else:
     BASE_DIR = Path(__file__).resolve().parent.parent.parent.parent
     BUNDLE_DIR = BASE_DIR
 
-DATA_DIR = BASE_DIR / "data"
+DATA_DIR = resolve_data_dir(is_frozen=getattr(sys, "frozen", False), base_dir=BASE_DIR)
 STORAGE_DIR = DATA_DIR / "storage"
 SAMPLE_DIR = DATA_DIR / "sample"
 
@@ -96,23 +125,21 @@ settings = Settings()
 STORAGE_DIR.mkdir(parents=True, exist_ok=True)
 SAMPLE_DIR.mkdir(parents=True, exist_ok=True)
 
-# Exe olarak çalışıyorsa ve henüz data klasöründe DB yoksa paket içinden kopyala
+# Exe olarak çalışıyorsa YALNIZCA güvenli örnek şablonları (.xlsx/.csv, alt klasörler dahil) kopyala.
+# Geliştirici veya müşteri veritabanı EXE içine asla gömülmez; temiz kurulumda boş DB oluşturulur.
 if getattr(sys, "frozen", False):
     import shutil
-    bundled_db = BUNDLE_DIR / "data" / "storage" / "sabah_brifingi.db"
-    target_db = STORAGE_DIR / "sabah_brifingi.db"
-    if bundled_db.exists() and not target_db.exists():
-        try:
-            shutil.copy2(bundled_db, target_db)
-        except Exception:
-            pass
 
     bundled_sample_dir = BUNDLE_DIR / "data" / "sample"
     if bundled_sample_dir.exists() and bundled_sample_dir.is_dir():
-        for sample_file in bundled_sample_dir.glob("*.xlsx"):
-            target_sample = SAMPLE_DIR / sample_file.name
+        for sample_file in bundled_sample_dir.rglob("*"):
+            if not sample_file.is_file() or sample_file.suffix.lower() not in (".xlsx", ".csv"):
+                continue
+            rel = sample_file.relative_to(bundled_sample_dir)
+            target_sample = SAMPLE_DIR / rel
             if not target_sample.exists():
                 try:
+                    target_sample.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(sample_file, target_sample)
                 except Exception:
                     pass

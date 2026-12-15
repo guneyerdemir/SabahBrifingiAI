@@ -42,24 +42,35 @@ def main():
 
     # Veritabanı tablolarının mevcut olduğundan emin ol
     try:
-        from backend.app.models.base import Base, engine
+        from backend.app.models.base import Base, engine, ensure_branch_metadata_columns
         import backend.app.models
         Base.metadata.create_all(bind=engine)
+        ensure_branch_metadata_columns(engine)
     except Exception as e:
         print(f"Veritabani ilklendirme uyarisi: {e}")
 
-    # Donanım bazlı cihaz yetkilendirme kontrolü
-    from backend.app.core.licensing import check_current_license
-    lic_status = check_current_license()
-    if not lic_status.get("is_licensed"):
+    # 15 günlük deneme / donanım bazlı lisans erişim kontrolü
+    from backend.app.core.licensing import get_effective_access_state
+    access_state = get_effective_access_state()
+    if access_state.get("mode") == "REGISTRATION_REQUIRED":
         from desktop.dialogs.license_dialog import LicenseDialog
-        lic_dlg = LicenseDialog()
+        lic_dlg = LicenseDialog(initial_tab="trial")
         if lic_dlg.exec() != LicenseDialog.Accepted:
-            # Kullanıcı yetkilendirmeyi tamamlamadı, çıkış yap
+            # Kullanıcı deneme kaydını veya lisans aktivasyonunu tamamlamadı
             sys.exit(0)
 
     window = MainWindow()
     window.show()
+
+    # Deneme süresi dolduysa açılışta net uyarı göster (mevcut veriler salt okunur açık kalır)
+    current_state = get_effective_access_state()
+    if current_state.get("mode") == "TRIAL_EXPIRED":
+        from PySide6.QtWidgets import QMessageBox
+        QMessageBox.warning(
+            window,
+            "15 Günlük Deneme Süresi Doldu",
+            current_state.get("warning_message") or "15 günlük deneme süreniz dolmuştur."
+        )
 
     sys.exit(app.exec())
 

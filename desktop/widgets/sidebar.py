@@ -68,8 +68,8 @@ class SidebarWidget(QWidget):
                 item.widget().deleteLater()
 
         if module_name == "RETAIL":
-            self.title_lbl.setText("🧀 Sabah Brifingi AI")
-            self.sub_lbl.setText("Şarküteri Yönetici Asistanı")
+            self.title_lbl.setText("🏪 Sabah Brifingi AI")
+            self.sub_lbl.setText("Perakende Yönetici Asistanı")
             menu_items = [
                 ("🏠", "Dashboard (Zincir)", 0),
                 ("🏢", "Şube Performansları", 1),

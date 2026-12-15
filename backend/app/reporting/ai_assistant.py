@@ -131,17 +131,20 @@ def generate_ai_narrative(
         if p:
             p.initialize({"endpoint_url": local_url or "http://localhost:11434", "model": model_name or "qwen2.5:7b-instruct"})
 
-    payload_data = {
+    from backend.app.core.ai.privacy_filter import AiPrivacyFilter
+
+    raw_summary = {
         "report_date": briefing_summary.get("report_date"),
-        "total_planned": briefing_summary.get("total_planned_qty"),
-        "total_actual": briefing_summary.get("total_actual_qty"),
-        "attainment_pct": briefing_summary.get("overall_attainment_pct"),
-        "scrap_pct": briefing_summary.get("overall_scrap_pct"),
+        "total_planned_qty": briefing_summary.get("total_planned_qty"),
+        "total_actual_qty": briefing_summary.get("total_actual_qty"),
+        "overall_attainment_pct": briefing_summary.get("overall_attainment_pct"),
+        "overall_scrap_pct": briefing_summary.get("overall_scrap_pct"),
         "total_downtime_min": briefing_summary.get("total_downtime_min"),
-        "top_downtime_causes": [c["reason"] for c in briefing_summary.get("downtime_section", {}).get("pareto_causes", [])[:3]],
-        "critical_alerts": [a["title"] for a in briefing_summary.get("alerts", []) if a.get("severity") == "CRITICAL"],
-        "top_priorities": [p["title"] for p in briefing_summary.get("priorities_section", [])[:3]]
+        "pareto_causes": briefing_summary.get("downtime_section", {}).get("pareto_causes", [])[:3],
+        "alerts": [a for a in briefing_summary.get("alerts", []) if a.get("severity") == "CRITICAL"],
+        "top_priorities": [p.get("title", "") for p in briefing_summary.get("priorities_section", [])[:3]]
     }
+    payload_data, _ = AiPrivacyFilter.filter_payload(raw_summary)
 
     system_prompt = (
         "Sen deneyimli bir yalın üretim danışmanı ve fabrika yönetim asistanısın. "

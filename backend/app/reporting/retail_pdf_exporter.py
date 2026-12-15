@@ -52,7 +52,7 @@ def export_retail_briefing_to_pdf(
     briefing: Dict[str, Any],
     ai_narrative: Optional[str] = None,
     output_path: Optional[Path] = None,
-    tenant_name: str = "Gourmet Şarküteri A.Ş."
+    tenant_name: str = "Perakende İşletmesi"
 ) -> Path:
     """Sabah Brifingi PDF çıktısını oluşturur ve dosya yolunu döner."""
     if ai_narrative is None:

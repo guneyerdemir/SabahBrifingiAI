@@ -10,7 +10,7 @@ from typing import Dict, Any, List
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFrame,
     QTableWidget, QTableWidgetItem, QHeaderView, QProgressBar,
-    QScrollArea
+    QScrollArea, QPushButton
 )
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QFont
@@ -60,13 +60,33 @@ class RetailBranchPerformanceView(QWidget):
         self.title_lbl = QLabel(f"🏢 Şube Performans & Kârlılık Analizi — {self.current_date}")
         self.title_lbl.setStyleSheet(f"font-size: 15px; font-weight: 800; color: {TEXT_BRIGHT};")
 
-        sub_lbl = QLabel("Çok şubeli şarküteri zincirinde ciro gerçekleşme, işlem hacmi ve tezgâh zayiat karnesi")
+        sub_lbl = QLabel("Çok şubeli perakende işletmelerinde ciro gerçekleşme, işlem hacmi, yetkili izleme ve fire karnesi")
         sub_lbl.setStyleSheet(f"font-size: 11px; color: {TEXT_MUTED};")
         t_box.addWidget(self.title_lbl)
         t_box.addWidget(sub_lbl)
         h_layout.addLayout(t_box)
 
         h_layout.addStretch()
+
+        manage_btn = QPushButton("🏢 Şubeleri Yönet / Düzenle")
+        manage_btn.setCursor(Qt.PointingHandCursor)
+        manage_btn.setStyleSheet(f"""
+            QPushButton {{
+                background-color: #1e293b;
+                color: {COLOR_CYAN};
+                border: 1px solid {COLOR_CYAN};
+                border-radius: 6px;
+                padding: 6px 12px;
+                font-size: 11px;
+                font-weight: 700;
+            }}
+            QPushButton:hover {{
+                background-color: {COLOR_CYAN};
+                color: #0d1117;
+            }}
+        """)
+        manage_btn.clicked.connect(self._open_branch_setup)
+        h_layout.addWidget(manage_btn)
 
         self.badge_best = QLabel("🏆 En Başarılı: -")
         self.badge_best.setStyleSheet(f"""
@@ -203,13 +223,17 @@ class RetailBranchPerformanceView(QWidget):
 
             for rank, b in enumerate(sorted_branches, 1):
                 branch_name = b.get("branch_name", "Şube")
-                gross_val = float(b.get("gross_turnover", 0.0))
+                confirmed_gross = float(b.get("gross_turnover", 0.0))
+                recon_gross = float(b.get("reconciliation_gross_turnover", 0.0))
+                recon_cnt = int(b.get("reconciliation_required_count", 0))
+                gross_val = confirmed_gross + recon_gross
                 target_val = float(b.get("target_turnover", 0.0))
-                attain_pct = float(b.get("attainment_pct", 0.0))
-                rcount = b.get("receipt_count", 0)
-                basket_val = float(b.get("average_basket_size", 0.0))
+                attain_pct = round((gross_val / target_val) * 100.0, 1) if target_val > 0 else float(b.get("attainment_pct", 0.0))
+                rcount = int(b.get("receipt_count", 0)) + recon_cnt
+                basket_val = (gross_val / rcount) if rcount > 0 else float(b.get("average_basket_size", 0.0))
                 spoil_val = float(b.get("direct_spoilage_cost", 0.0))
                 spoil_pct = float(b.get("direct_spoilage_rate_pct", 0.0))
+                recon_tag = f" <span style='color:{AMBER_BRIGHT}; font-size:10px;'>(⚠️ {recon_cnt} belge stok mutabakatı bekliyor)</span>" if recon_cnt > 0 else ""
 
                 # Renk eşik kuralı (Yeşil >=100%, Amber 85-99%, Kırmızı <85%)
                 if attain_pct >= 100.0:
@@ -240,7 +264,7 @@ class RetailBranchPerformanceView(QWidget):
                 info_row = QHBoxLayout()
                 info_row.setContentsMargins(0, 0, 0, 0)
 
-                name_lbl = QLabel(f"<b>#{rank}</b> {branch_name}")
+                name_lbl = QLabel(f"<b>#{rank}</b> {branch_name}{recon_tag}")
                 name_lbl.setStyleSheet(f"font-size: 12px; font-weight: 700; color: {TEXT_BRIGHT};")
 
                 kpi_stats = QLabel(
@@ -270,6 +294,20 @@ class RetailBranchPerformanceView(QWidget):
                 info_row.addWidget(attain_badge)
                 row_layout.addLayout(info_row)
 
+                # Kayıtlı şube yetkilisi, telefon ve adres bilgisi varsa ince bilgi satırı olarak göster
+                meta_parts = []
+                if b.get("manager_name"):
+                    mgr_str = f"👤 Yetkili: {b['manager_name']}"
+                    if b.get("manager_phone"):
+                        mgr_str += f" ({b['manager_phone']})"
+                    meta_parts.append(mgr_str)
+                if b.get("branch_address"):
+                    meta_parts.append(f"📍 {b['branch_address']}")
+                if meta_parts:
+                    meta_lbl = QLabel("   •   ".join(meta_parts))
+                    meta_lbl.setStyleSheet(f"font-size: 10px; color: {TEXT_MUTED};")
+                    row_layout.addWidget(meta_lbl)
+
                 # DASH D Stili Yatay Dolgu Çubuğu
                 pbar = QProgressBar()
                 pbar.setFixedHeight(8)
@@ -297,14 +335,19 @@ class RetailBranchPerformanceView(QWidget):
             # -----------------------------------------------------------------
             self.table.setRowCount(len(branches))
             for row_idx, b in enumerate(branches):
-                name_item = QTableWidgetItem(b.get("branch_name", "Şube"))
+                recon_cnt = int(b.get("reconciliation_required_count", 0))
+                recon_gross = float(b.get("reconciliation_gross_turnover", 0.0))
+                b_label = b.get("branch_name", "Şube")
+                if recon_cnt > 0:
+                    b_label = f"{b_label} (⚠️ {recon_cnt} mutabakat)"
+                name_item = QTableWidgetItem(b_label)
                 name_item.setFont(QFont("Segoe UI", 10, QFont.Bold))
 
-                gross_val = float(b.get("gross_turnover", 0.0))
+                gross_val = float(b.get("gross_turnover", 0.0)) + recon_gross
                 target_val = float(b.get("target_turnover", 0.0))
-                attain_pct = float(b.get("attainment_pct", 0.0))
-                rcount = b.get("receipt_count", 0)
-                basket_val = float(b.get("average_basket_size", 0.0))
+                attain_pct = round((gross_val / target_val) * 100.0, 1) if target_val > 0 else float(b.get("attainment_pct", 0.0))
+                rcount = int(b.get("receipt_count", 0)) + recon_cnt
+                basket_val = (gross_val / rcount) if rcount > 0 else float(b.get("average_basket_size", 0.0))
                 spoil_val = float(b.get("direct_spoilage_cost", 0.0))
                 spoil_pct = float(b.get("direct_spoilage_rate_pct", 0.0))
 
@@ -340,3 +383,13 @@ class RetailBranchPerformanceView(QWidget):
         except Exception as e:
             import logging
             logging.error(f"RetailBranchPerformanceView error: {e}", exc_info=True)
+
+    def _open_branch_setup(self):
+        from desktop.dialogs.branch_setup_dialog import BranchSetupDialog
+        dlg = BranchSetupDialog(parent=self, is_onboarding=False)
+        if dlg.exec() == BranchSetupDialog.Accepted:
+            win = self.window()
+            if win is not None and hasattr(win, "_refresh_all_views"):
+                win._refresh_all_views()
+            else:
+                self.refresh_data(self.current_date)

@@ -48,18 +48,28 @@ class DataService:
     def get_company_info(cls) -> Dict[str, str]:
         """Seçili aktif modüle göre şirket kimlik ve başlık bilgilerini döner."""
         module = cls.get_active_module()
+        # Eğer müşteri ilk kurulumda kendi firma adını kaydettiyse varsayılan ad olarak kullan
+        registered_name = None
+        try:
+            from backend.app.core.licensing import get_trial_status
+            reg = (get_trial_status().get("registration") or {})
+            if reg.get("company_name"):
+                registered_name = reg["company_name"]
+        except Exception:
+            pass
+
         if module == "RETAIL":
             db = SessionLocal()
             try:
                 from backend.app.models.retail import RetailTenant
                 tenant = db.query(RetailTenant).filter_by(id="T-RET").first() or db.query(RetailTenant).first()
-                t_name = tenant.name if tenant else "Gurme Şarküteri A.Ş."
+                t_name = tenant.name if tenant else (registered_name or "Perakende İşletmesi")
                 return {
                     "module": "RETAIL",
-                    "module_title": "🧀 Şarküteri & Perakende Yönetici Asistanı",
+                    "module_title": "🏪 Perakende Yönetici Asistanı",
                     "company_name": t_name,
-                    "subtitle": f"{t_name} • Günlük Ciro, SKT & Kârlılık",
-                    "badge": "🧀 Şarküteri Modülü"
+                    "subtitle": f"{t_name} • Günlük Ciro, Stok, SKT & Kârlılık",
+                    "badge": "🏪 Perakende Modülü"
                 }
             finally:
                 db.close()
@@ -68,7 +78,7 @@ class DataService:
             try:
                 from backend.app.models.production import Tenant
                 tenant = db.query(Tenant).first()
-                t_name = tenant.name if tenant else "Akdeniz Plastik & Metal Sanayi A.Ş."
+                t_name = tenant.name if tenant else (registered_name or "Üretim İşletmesi")
                 return {
                     "module": "MANUFACTURING",
                     "module_title": "🏭 Üretim Yönetici Asistanı",
@@ -104,8 +114,8 @@ class DataService:
         finally:
             db.close()
 
-    @staticmethod
-    def get_machine_attainments(target_date: date) -> List[Dict[str, Any]]:
+    @classmethod
+    def get_machine_attainments(cls, target_date: date) -> List[Dict[str, Any]]:
         """
         Makine/hat gerçekleşme ilerleme çubukları ve OEE verisi.
         """
@@ -213,8 +223,8 @@ class DataService:
         finally:
             db.close()
 
-    @staticmethod
-    def get_downtime_distribution(target_date: date) -> List[Dict[str, Any]]:
+    @classmethod
+    def get_downtime_distribution(cls, target_date: date) -> List[Dict[str, Any]]:
         """Görseldeki 'Monthly investment / 52%' donut grafiği verisi."""
         db = SessionLocal()
         try:
@@ -410,12 +420,32 @@ class DataService:
         }
 
     @staticmethod
+    def _build_local_manufacturing_user(db):
+        """Masaüstü yerel oturumu için doğrulanmış kiracı bağlamını oluşturur."""
+        from backend.app.core.auth import AuthenticatedUser
+        tenant = db.query(Tenant).order_by(Tenant.id).first()
+        tid = tenant.id if tenant else "local-desktop-tenant"
+        return AuthenticatedUser(
+            id="desktop-local-admin",
+            tenant_id=tid,
+            username="desktop_admin",
+            full_name="Yerel Masaüstü Yöneticisi",
+            role="ADMIN"
+        )
+
+    @staticmethod
     def get_manufacturing_briefing(target_date: date) -> Any:
         """Üretim modülü için günlük sabah brifingi raporunu döner."""
         db = SessionLocal()
         try:
             from backend.app.api.reports import get_daily_report
-            return get_daily_report(target_date=str(target_date), db=db)
+            local_user = DataService._build_local_manufacturing_user(db)
+            return get_daily_report(
+                target_date=str(target_date),
+                client_tenant_id=None,
+                current_user=local_user,
+                db=db
+            )
         finally:
             db.close()
 
@@ -425,7 +455,13 @@ class DataService:
         db = SessionLocal()
         try:
             from backend.app.api.reports import get_daily_report
-            rep_dto = get_daily_report(target_date=str(target_date), db=db)
+            local_user = DataService._build_local_manufacturing_user(db)
+            rep_dto = get_daily_report(
+                target_date=str(target_date),
+                client_tenant_id=None,
+                current_user=local_user,
+                db=db
+            )
             
             pdf_dir = settings.STORAGE_DIR / "pdf_reports"
             pdf_dir.mkdir(parents=True, exist_ok=True)
@@ -466,13 +502,55 @@ class DataService:
     def get_retail_briefing(target_date: Optional[date] = None, sync_grace_hours: int = 12) -> Dict[str, Any]:
         db = SessionLocal()
         try:
+            from decimal import Decimal
             from backend.app.models.retail import RetailTenant
             from backend.app.reporting.retail_briefing_generator import generate_retail_morning_briefing
-            tenant = db.query(RetailTenant).filter_by(id="T-RET").first() or db.query(RetailTenant).first()
-            if not tenant:
-                raise ValueError("Perakende kiracısı bulunamadı. Lütfen tohumlama scriptini çalıştırın.")
             if target_date is None:
                 target_date = DataService.get_retail_latest_date()
+            tenant = db.query(RetailTenant).filter_by(id="T-RET").first() or db.query(RetailTenant).first()
+            if not tenant:
+                zero = Decimal("0.00")
+                return {
+                    "report_date": target_date.isoformat(),
+                    "generated_at": datetime.utcnow().isoformat(),
+                    "tenant_id": "",
+                    "is_complete_data": True,
+                    "total_branches_count": 0,
+                    "reported_branches_count": 0,
+                    "missing_branches": [],
+                    "chain_summary": {
+                        "gross_turnover": zero,
+                        "gross_turnover_formatted": "0,00 TL",
+                        "target_turnover": zero,
+                        "target_turnover_formatted": "0,00 TL",
+                        "reported_target_turnover": zero,
+                        "reported_target_turnover_formatted": "0,00 TL",
+                        "total_chain_target": zero,
+                        "total_chain_target_formatted": "0,00 TL",
+                        "attainment_pct": zero,
+                        "net_sales_ex_vat": zero,
+                        "net_sales_ex_vat_formatted": "0,00 TL",
+                        "vat_amount": zero,
+                        "cogs_fefo": zero,
+                        "transaction_count": 0,
+                        "receipt_count": 0,
+                        "average_transaction_amount": zero,
+                        "average_transaction_amount_formatted": "0,00 TL",
+                        "average_basket_size": zero,
+                        "sales_gross_profit": zero,
+                        "sales_gross_margin_pct": zero,
+                        "direct_spoilage_cost": zero,
+                        "direct_spoilage_rate_pct": zero,
+                        "operational_gross_profit": zero,
+                        "operational_gross_margin_pct": zero,
+                        "prep_loss_capitalized_cost": zero,
+                        "best_branch": "Veri Yok",
+                        "lowest_branch": "Veri Yok"
+                    },
+                    "branches": [],
+                    "skt_alerts": [],
+                    "prioritized_actions": []
+                }
             return generate_retail_morning_briefing(db, tenant.id, target_date, sync_grace_hours)
         finally:
             db.close()
@@ -497,20 +575,180 @@ class DataService:
 
     @staticmethod
     def get_retail_branches() -> List[Dict[str, Any]]:
+        return DataService.get_retail_branches_detailed()
+
+    @staticmethod
+    def get_retail_branches_detailed() -> List[Dict[str, Any]]:
         db = SessionLocal()
         try:
-            from backend.app.models.retail import Branch
-            branches = db.query(Branch).filter(Branch.is_active == True).order_by(Branch.name.asc()).all()
+            from backend.app.models.retail import Branch, RetailTenant
+            tenant = db.query(RetailTenant).filter_by(id="T-RET").first() or db.query(RetailTenant).first()
+            q = db.query(Branch).filter(Branch.is_active == True)
+            if tenant:
+                q = q.filter(Branch.tenant_id == tenant.id)
+            branches = q.order_by(Branch.sort_order.asc(), Branch.name.asc()).all()
             return [
                 {
                     "id": b.id,
+                    "sort_order": int(getattr(b, "sort_order", 1) or 1),
                     "code": b.code,
                     "name": b.name,
                     "city": b.city,
+                    "address": getattr(b, "address", None) or "",
+                    "manager_name": getattr(b, "manager_name", None) or "",
+                    "manager_phone": getattr(b, "manager_phone", None) or "",
                     "target_turnover": float(b.target_daily_turnover)
                 }
                 for b in branches
             ]
+        finally:
+            db.close()
+
+    @staticmethod
+    def is_retail_branch_onboarding_done() -> bool:
+        db = SessionLocal()
+        try:
+            from backend.app.models.settings import SystemSetting
+            s = db.query(SystemSetting).filter(SystemSetting.key == "retail_branch_onboarding").first()
+            if s and isinstance(s.value_json, dict) and s.value_json.get("completed"):
+                return True
+            return False
+        except Exception:
+            return False
+        finally:
+            db.close()
+
+    @staticmethod
+    def save_retail_branch_setup(
+        branch_rows: List[Dict[str, Any]],
+        branch_count: Optional[int] = None,
+        skipped_details: bool = False
+    ) -> List[Dict[str, Any]]:
+        """
+        Şube sayısı ve isteğe bağlı şube detaylarını (sıra, ad, adres, yetkili, telefon)
+        veritabanına kaydeder. Boş bırakılan adlar otomatik olarak Şube 1, Şube 2... atanır.
+        Mevcut şube satış/stok ilişkileri korunur; veri silinmez.
+        """
+        from decimal import Decimal
+        from backend.app.models.retail import RetailTenant, Branch
+        from backend.app.models.settings import SystemSetting
+
+        db = SessionLocal()
+        try:
+            # 1. RetailTenant yoksa kayıtlı firma adıyla oluştur
+            tenant = db.query(RetailTenant).filter_by(id="T-RET").first() or db.query(RetailTenant).first()
+            if not tenant:
+                reg_name = "Perakende İşletmesi"
+                try:
+                    reg_setting = db.query(SystemSetting).filter(SystemSetting.key == "company_registration").first()
+                    if reg_setting and isinstance(reg_setting.value_json, dict) and reg_setting.value_json.get("company_name"):
+                        reg_name = reg_setting.value_json["company_name"]
+                    else:
+                        from backend.app.core.licensing import get_trial_status
+                        tr_reg = (get_trial_status().get("registration") or {})
+                        if tr_reg.get("company_name"):
+                            reg_name = tr_reg["company_name"]
+                except Exception:
+                    pass
+                tenant = RetailTenant(id="T-RET", code="PERAKENDE_MERKEZ", name=reg_name)
+                db.add(tenant)
+                db.flush()
+
+            # 2. Satır listesini hazırla (boşsa otomatik Şube 1..N)
+            effective_rows = list(branch_rows or [])
+            if not effective_rows:
+                n = max(1, int(branch_count or 1))
+                effective_rows = [
+                    {"sort_order": i, "name": f"Şube {i}", "address": None, "manager_name": None, "manager_phone": None}
+                    for i in range(1, n + 1)
+                ]
+
+            existing_active = db.query(Branch).filter(
+                Branch.tenant_id == tenant.id,
+                Branch.is_active == True
+            ).order_by(Branch.sort_order.asc(), Branch.created_at.asc()).all()
+            existing_by_id = {b.id: b for b in existing_active}
+
+            kept_ids = set()
+            saved_out: List[Dict[str, Any]] = []
+
+            for idx, row in enumerate(effective_rows, start=1):
+                order_num = int(row.get("sort_order") or idx)
+                name_val = (row.get("name") or "").strip() or f"Şube {order_num}"
+                addr_val = (row.get("address") or "").strip() or None
+                mgr_val = (row.get("manager_name") or "").strip() or None
+                phone_val = (row.get("manager_phone") or "").strip() or None
+
+                br = None
+                req_id = row.get("id")
+                if req_id and req_id in existing_by_id:
+                    br = existing_by_id[req_id]
+                elif idx - 1 < len(existing_active) and existing_active[idx - 1].id not in kept_ids:
+                    # İlk kurulumda otomatik açılmış tekil Merkez Şube varsa yeni 1. şubeyle bütünleştir
+                    candidate = existing_active[idx - 1]
+                    if candidate.code == "MRK-01" or req_id is None:
+                        br = candidate
+
+                if br is not None:
+                    br.sort_order = order_num
+                    br.name = name_val
+                    br.address = addr_val
+                    br.manager_name = mgr_val
+                    br.manager_phone = phone_val
+                    br.is_active = True
+                else:
+                    base_code = f"SB-{order_num:02d}"
+                    code = base_code
+                    suffix = 1
+                    while db.query(Branch).filter(Branch.tenant_id == tenant.id, Branch.code == code).first():
+                        suffix += 1
+                        code = f"{base_code}-{suffix}"
+                    br = Branch(
+                        tenant_id=tenant.id,
+                        code=code,
+                        name=name_val,
+                        sort_order=order_num,
+                        city="İstanbul",
+                        address=addr_val,
+                        manager_name=mgr_val,
+                        manager_phone=phone_val,
+                        target_daily_turnover=Decimal("35000.00"),
+                        is_active=True
+                    )
+                    db.add(br)
+                    db.flush()
+
+                kept_ids.add(br.id)
+                saved_out.append({
+                    "id": br.id,
+                    "sort_order": br.sort_order,
+                    "code": br.code,
+                    "name": br.name,
+                    "address": br.address or "",
+                    "manager_name": br.manager_name or "",
+                    "manager_phone": br.manager_phone or "",
+                })
+
+            # Fazla kalan ve listede olmayan şubeleri silmeden pasife al (veri kaybı yok)
+            for old_br in existing_active:
+                if old_br.id not in kept_ids:
+                    old_br.is_active = False
+
+            # Onboarding tamamlandı kaydı
+            ob_payload = {
+                "completed": True,
+                "branch_count": len(saved_out),
+                "skipped_details": bool(skipped_details),
+                "updated_at": datetime.utcnow().isoformat(),
+            }
+            existing_ob = db.query(SystemSetting).filter(SystemSetting.key == "retail_branch_onboarding").first()
+            if existing_ob:
+                existing_ob.value_json = ob_payload
+            else:
+                db.add(SystemSetting(key="retail_branch_onboarding", value_json=ob_payload))
+
+            db.commit()
+            return saved_out
         finally:
             db.close()
 
@@ -529,8 +767,8 @@ class DataService:
         finally:
             db.close()
 
-    @staticmethod
-    def get_retail_category_breakdown(target_date: Optional[date] = None) -> List[Dict[str, Any]]:
+    @classmethod
+    def get_retail_category_breakdown(cls, target_date: Optional[date] = None) -> List[Dict[str, Any]]:
         """Kategori bazlı ciro ve dağılım yüzdelerini döner."""
         db = SessionLocal()
         try:
@@ -615,11 +853,18 @@ class DataService:
 
             res = []
             for b in branches:
-                # Ciro
-                gross = db.query(func.coalesce(func.sum(SalesTransaction.gross_amount), 0.0)).filter(
+                # Kesinleşmiş Ciro (FEFO tamamlanmış)
+                confirmed_gross = db.query(func.coalesce(func.sum(SalesTransaction.gross_amount), 0.0)).filter(
                     SalesTransaction.branch_id == b.id,
                     func.date(SalesTransaction.transaction_time) == target_date,
                     SalesTransaction.status.in_(["COMPLETED", "SETTLED"])
+                ).scalar()
+
+                # Stok/Maliyet Mutabakatı Bekleyen Ciro (RECONCILIATION_REQ)
+                recon_gross = db.query(func.coalesce(func.sum(SalesTransaction.gross_amount), 0.0)).filter(
+                    SalesTransaction.branch_id == b.id,
+                    func.date(SalesTransaction.transaction_time) == target_date,
+                    SalesTransaction.status == "RECONCILIATION_REQ"
                 ).scalar()
 
                 # Fire
@@ -629,12 +874,19 @@ class DataService:
                 ).scalar()
 
                 target = float(b.target_daily_turnover)
-                actual_turnover = float(gross)
+                confirmed_val = float(confirmed_gross)
+                recon_val = float(recon_gross)
+                # Dashboard ciro grafiklerinde toplam aktarılan satış cirosu şeffaf gösterilir;
+                # mutabakat bekleyen tutar ayrıca işaretlenir (sahte kâr/maliyet üretilmez).
+                actual_turnover = confirmed_val + recon_val
                 actual_spoilage = float(spoilage)
 
                 res.append({
                     "branch_name": b.name.replace(" Şubesi", "").replace(" (Merkez)", ""),
                     "turnover": actual_turnover,
+                    "confirmed_turnover": confirmed_val,
+                    "reconciliation_turnover": recon_val,
+                    "has_unreconciled": recon_val > 0.0,
                     "spoilage": actual_spoilage,
                     "target": target,
                     "attainment_pct": round((actual_turnover / target) * 100.0, 1) if target > 0 else 0.0

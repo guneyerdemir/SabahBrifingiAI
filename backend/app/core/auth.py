@@ -11,6 +11,7 @@ import hashlib
 import json
 import base64
 import secrets
+import logging
 from datetime import datetime, timedelta
 from typing import Optional, List, Dict, Any
 from pydantic import BaseModel
@@ -20,7 +21,26 @@ from sqlalchemy.orm import Session
 
 from backend.app.core.config import settings
 from backend.app.models.base import get_db
-from backend.app.models.retail import RetailUser, RetailTenant
+from backend.app.models.retail import RetailUser, RetailTenant, Branch
+
+security_logger = logging.getLogger("sabahbrifingi.security.audit")
+
+
+def log_security_violation(
+    event_type: str,
+    user: Optional["AuthenticatedUser"] = None,
+    details: Optional[Dict[str, Any]] = None
+) -> None:
+    """Yetkisiz erişim ve izolasyon ihlali girişimlerini denetlenebilir formatta loglar."""
+    payload = {
+        "event": event_type,
+        "user_id": user.id if user else "ANONYMOUS",
+        "username": user.username if user else "ANONYMOUS",
+        "tenant_id": user.tenant_id if user else None,
+        "role": user.role if user else None,
+        "details": details or {}
+    }
+    security_logger.warning("SECURITY_AUDIT_VIOLATION | %s", json.dumps(payload, ensure_ascii=False, default=str))
 
 
 class TokenPayload(BaseModel):
@@ -29,6 +49,7 @@ class TokenPayload(BaseModel):
     username: str
     role: str
     exp: int
+    authorized_branch_ids: Optional[List[str]] = None
 
 
 class AuthenticatedUser(BaseModel):
@@ -38,11 +59,37 @@ class AuthenticatedUser(BaseModel):
     full_name: str
     role: str
     branch_id: Optional[str] = None
+    authorized_branch_ids: Optional[List[str]] = None
 
     @property
     def user_id(self) -> str:
         """current_user.user_id ve AuthenticatedUser.id arasındaki uyuşmazlığı gideren uyumluluk özelliği."""
         return self.id
+
+    def get_authorized_branch_ids(self) -> Optional[List[str]]:
+        """
+        Kullanıcının yetkili olduğu şube kimliklerini döner.
+        None -> HQ / kiracı genelinde tüm aktif şubelere yetkili.
+        List[str] -> Yalnızca belirtilen şubelere erişim yetkili.
+        """
+        if self.authorized_branch_ids is not None:
+            combined: List[str] = []
+            for bid in self.authorized_branch_ids:
+                if bid and bid not in combined:
+                    combined.append(bid)
+            if self.branch_id and self.branch_id not in combined:
+                combined.append(self.branch_id)
+            return combined
+        if self.branch_id:
+            return [self.branch_id]
+        return None
+
+    def is_branch_authorized(self, branch_id: str) -> bool:
+        """Kullanıcının hedef şubeye erişim yetkisi olup olmadığını doğrular."""
+        allowed = self.get_authorized_branch_ids()
+        if allowed is None:
+            return True
+        return branch_id in allowed
 
 
 def hash_password(password: str) -> str:
@@ -81,18 +128,21 @@ def create_access_token(
     tenant_id: str,
     username: str,
     role: str,
-    expires_minutes: int = 1440
+    expires_minutes: int = 1440,
+    authorized_branch_ids: Optional[List[str]] = None
 ) -> str:
     """HMAC-SHA256 ile imzalı kompakt JWT/erişim token'ı üretir."""
     exp = int((datetime.utcnow() + timedelta(minutes=expires_minutes)).timestamp())
     header = {"alg": "HS256", "typ": "JWT"}
-    payload = {
+    payload: Dict[str, Any] = {
         "user_id": user_id,
         "tenant_id": tenant_id,
         "username": username,
         "role": role,
         "exp": exp
     }
+    if authorized_branch_ids is not None:
+        payload["authorized_branch_ids"] = list(authorized_branch_ids)
 
     h_b64 = base64.urlsafe_b64encode(json.dumps(header).encode("utf-8")).decode("utf-8").rstrip("=")
     p_b64 = base64.urlsafe_b64encode(json.dumps(payload).encode("utf-8")).decode("utf-8").rstrip("=")
@@ -175,13 +225,26 @@ def get_current_user(
                 headers={"WWW-Authenticate": "Bearer"}
             )
 
+        # Sunucu imzalı çoklu şube yetkisi varsa yalnızca kullanıcının kendi tenant'ındaki şubeleri kabul et
+        verified_branches: Optional[List[str]] = None
+        if payload.authorized_branch_ids is not None:
+            valid_rows = db.query(Branch.id).filter(
+                Branch.tenant_id == user.tenant_id,
+                Branch.id.in_(payload.authorized_branch_ids),
+                Branch.is_active == True
+            ).all()
+            verified_branches = [r[0] for r in valid_rows]
+            if user.branch_id and user.branch_id not in verified_branches:
+                verified_branches.append(user.branch_id)
+
         return AuthenticatedUser(
             id=user.id,
             tenant_id=user.tenant_id,
             username=user.username,
             full_name=user.full_name,
             role=user.role,
-            branch_id=user.branch_id
+            branch_id=user.branch_id,
+            authorized_branch_ids=verified_branches
         )
 
     # Token iletilmediğinde Varsayılan Ret Politikası
@@ -240,15 +303,71 @@ def get_current_tenant_id(
 ) -> str:
     """
     Çok kiracılı (multi-tenant) veri izolasyonu güvenlik kapısı.
+    Eksik tenant_id varsayılan olarak reddedilir.
     İstemciden `tenant_id` gönderilmişse, doğrulanmış kullanıcının tenant_id'si ile birebir eşleşmek ZORUNDADIR.
-    Farklı bir kiracının verisine erişim teşebbüsleri kesinlikle 403 Forbidden ile engellenir.
+    Farklı bir kiracının verisine erişim teşebbüsleri kesinlikle 403 Forbidden ile engellenir ve loglanır.
     """
-    if client_tenant_id and client_tenant_id.strip() != current_user.tenant_id:
+    if not current_user.tenant_id or not current_user.tenant_id.strip():
+        log_security_violation(
+            "MISSING_TENANT_ID",
+            user=current_user,
+            details={"client_tenant_id": client_tenant_id}
+        )
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Güvenlik İhlali: Eksik işletme (tenant) kimliği ile hassas işlem yapılamaz."
+        )
+
+    if client_tenant_id is not None and client_tenant_id.strip() != current_user.tenant_id.strip():
+        log_security_violation(
+            "CROSS_TENANT_ACCESS_ATTEMPT",
+            user=current_user,
+            details={"requested_tenant_id": client_tenant_id}
+        )
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"Güvenlik İhlali: Farklı bir işletmenin ({client_tenant_id}) verisine erişim yetkiniz bulunmamaktadır."
         )
-    return current_user.tenant_id
+    return current_user.tenant_id.strip()
+
+
+def assert_branch_access(
+    current_user: AuthenticatedUser,
+    branch_id: Optional[str],
+    action: str = "branch_access",
+    require_branch_id: bool = True
+) -> Optional[str]:
+    """
+    Şube bazlı erişim kontrol kapısı.
+    - `require_branch_id=True` iken eksik/boş branch_id varsayılan olarak 403 ile reddedilir.
+    - Kullanıcının yetkili şubeleri dışındaki şube erişimleri 403 ile engellenir ve denetim loguna yazılır.
+    """
+    cleaned = (branch_id or "").strip() if branch_id is not None else ""
+    if not cleaned:
+        if require_branch_id:
+            log_security_violation(
+                "MISSING_BRANCH_ID",
+                user=current_user,
+                details={"action": action}
+            )
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Güvenlik İhlali: Eksik şube kimliği (branch_id) ile hassas işlem yapılamaz."
+            )
+        return None
+
+    if not current_user.is_branch_authorized(cleaned):
+        allowed = current_user.get_authorized_branch_ids()
+        log_security_violation(
+            "UNAUTHORIZED_BRANCH_ACCESS",
+            user=current_user,
+            details={"action": action, "requested_branch_id": cleaned, "authorized_branches": allowed}
+        )
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Yetkisiz şube: '{cleaned}' şubesi için yetkiniz bulunmamaktadır."
+        )
+    return cleaned
 
 
 def require_roles(allowed_roles: List[str]):
@@ -259,6 +378,11 @@ def require_roles(allowed_roles: List[str]):
 
     def role_checker(current_user: AuthenticatedUser = Depends(get_current_user)):
         if current_user.role not in effective_roles:
+            log_security_violation(
+                "UNAUTHORIZED_ROLE_ACCESS",
+                user=current_user,
+                details={"required_roles": allowed_roles}
+            )
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=f"Bu işlem için yetkiniz yetersizdir. Gerekli Roller: {', '.join(allowed_roles)}"

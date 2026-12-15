@@ -8,10 +8,40 @@ SabahBrifingiAI — Somut AI Sağlayıcı Adaptörleri (AI Providers)
 """
 
 import time
-from typing import Dict, Any, Optional
+import logging
+from typing import Dict, Any, Optional, Callable
 import httpx
 
 from backend.app.core.ai.base import BaseAiProvider
+from backend.app.core.ai.privacy_filter import AiPrivacyFilter
+
+logger = logging.getLogger("sabahbrifingi.ai.providers")
+
+
+def _execute_with_retry(
+    func: Callable[[], httpx.Response],
+    max_retries: int = 2,
+    backoff_base: float = 0.25
+) -> httpx.Response:
+    """Geçici ağ zaman aşımı ve 429/5xx hatalarında kontrollü tekrar deneme (retry) uygular."""
+    last_exc: Optional[Exception] = None
+    attempts = max(1, int(max_retries) + 1)
+    for attempt in range(attempts):
+        try:
+            resp = func()
+            if resp.status_code in (429, 500, 502, 503, 504) and attempt < attempts - 1:
+                time.sleep(backoff_base * (2 ** attempt))
+                continue
+            return resp
+        except (httpx.TimeoutException, httpx.ConnectError) as exc:
+            last_exc = exc
+            if attempt < attempts - 1:
+                time.sleep(backoff_base * (2 ** attempt))
+                continue
+            raise RuntimeError(AiPrivacyFilter.scrub_secrets_from_log(str(exc))) from exc
+    if last_exc:
+        raise RuntimeError(AiPrivacyFilter.scrub_secrets_from_log(str(last_exc))) from last_exc
+    raise RuntimeError("AI sağlayıcı isteği tamamlanamadı.")
 
 
 class InternalNlgProvider(BaseAiProvider):
@@ -91,9 +121,9 @@ class OpenAiProvider(BaseAiProvider):
                 latency = round((time.perf_counter() - t0) * 1000, 1)
                 if resp.status_code == 200:
                     return {"connected": True, "latency_ms": latency, "details": "OpenAI API bağlantısı başarılı.", "model": self.model}
-                return {"connected": False, "latency_ms": latency, "details": f"HTTP {resp.status_code}: {resp.text[:120]}", "model": self.model}
+                return {"connected": False, "latency_ms": latency, "details": AiPrivacyFilter.scrub_secrets_from_log(f"HTTP {resp.status_code}: {resp.text[:120]}"), "model": self.model}
         except Exception as e:
-            return {"connected": False, "latency_ms": 0.0, "details": f"Bağlantı hatası: {str(e)}", "model": self.model}
+            return {"connected": False, "latency_ms": 0.0, "details": f"Bağlantı hatası: {AiPrivacyFilter.scrub_secrets_from_log(str(e))}", "model": self.model}
 
     def generate(
         self,
@@ -110,19 +140,28 @@ class OpenAiProvider(BaseAiProvider):
             "Content-Type": "application/json",
             "Authorization": f"Bearer {self.api_key}"
         }
+        history = kwargs.get("messages") or []
+        messages = [{"role": "system", "content": system_prompt}]
+        messages.extend(history)
+        messages.append({"role": "user", "content": user_prompt})
         body = {
             "model": self.model,
-            "messages": [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt}
-            ],
+            "messages": messages,
             "temperature": kwargs.get("temperature", 0.3),
             "max_tokens": kwargs.get("max_tokens", 600)
         }
+        timeout = float(kwargs.get("timeout", 15.0))
+        max_retries = int(kwargs.get("max_retries", 2))
 
-        with httpx.Client(timeout=15.0) as client:
-            resp = client.post(url, headers=headers, json=body)
-            resp.raise_for_status()
+        with httpx.Client(timeout=timeout) as client:
+            resp = _execute_with_retry(
+                lambda: client.post(url, headers=headers, json=body),
+                max_retries=max_retries
+            )
+            try:
+                resp.raise_for_status()
+            except httpx.HTTPStatusError as he:
+                raise RuntimeError(AiPrivacyFilter.scrub_secrets_from_log(str(he))) from he
             data = resp.json()
             return data["choices"][0]["message"]["content"].strip()
 
@@ -156,15 +195,16 @@ class GeminiProvider(BaseAiProvider):
             return {"connected": False, "latency_ms": 0.0, "details": "Gemini API anahtarı tanımlanmamış.", "model": self.model}
         t0 = time.perf_counter()
         try:
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}?key={self.api_key}"
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}"
+            headers = {"x-goog-api-key": self.api_key}
             with httpx.Client(timeout=8.0) as client:
-                resp = client.get(url)
+                resp = client.get(url, headers=headers)
                 latency = round((time.perf_counter() - t0) * 1000, 1)
                 if resp.status_code == 200:
                     return {"connected": True, "latency_ms": latency, "details": "Google Gemini API bağlantısı başarılı.", "model": self.model}
-                return {"connected": False, "latency_ms": latency, "details": f"HTTP {resp.status_code}: {resp.text[:120]}", "model": self.model}
+                return {"connected": False, "latency_ms": latency, "details": AiPrivacyFilter.scrub_secrets_from_log(f"HTTP {resp.status_code}: {resp.text[:120]}"), "model": self.model}
         except Exception as e:
-            return {"connected": False, "latency_ms": 0.0, "details": f"Bağlantı hatası: {str(e)}", "model": self.model}
+            return {"connected": False, "latency_ms": 0.0, "details": f"Bağlantı hatası: {AiPrivacyFilter.scrub_secrets_from_log(str(e))}", "model": self.model}
 
     def generate(
         self,
@@ -176,7 +216,11 @@ class GeminiProvider(BaseAiProvider):
         if not self.api_key:
             raise ValueError("Gemini API anahtarı eksik.")
 
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent?key={self.api_key}"
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent"
+        headers = {
+            "Content-Type": "application/json",
+            "x-goog-api-key": self.api_key
+        }
         body = {
             "system_instruction": {"parts": [{"text": system_prompt}]},
             "contents": [{"parts": [{"text": user_prompt}]}],
@@ -185,10 +229,18 @@ class GeminiProvider(BaseAiProvider):
                 "maxOutputTokens": kwargs.get("max_tokens", 600)
             }
         }
+        timeout = float(kwargs.get("timeout", 15.0))
+        max_retries = int(kwargs.get("max_retries", 2))
 
-        with httpx.Client(timeout=15.0) as client:
-            resp = client.post(url, json=body)
-            resp.raise_for_status()
+        with httpx.Client(timeout=timeout) as client:
+            resp = _execute_with_retry(
+                lambda: client.post(url, headers=headers, json=body),
+                max_retries=max_retries
+            )
+            try:
+                resp.raise_for_status()
+            except httpx.HTTPStatusError as he:
+                raise RuntimeError(AiPrivacyFilter.scrub_secrets_from_log(str(he))) from he
             data = resp.json()
             candidates = data.get("candidates", [])
             if candidates and "content" in candidates[0]:
@@ -223,8 +275,22 @@ class AnthropicProvider(BaseAiProvider):
     def check_connection(self) -> Dict[str, Any]:
         if not self.api_key:
             return {"connected": False, "latency_ms": 0.0, "details": "Anthropic API anahtarı tanımlanmamış.", "model": self.model}
-        # Anthropic ping
-        return {"connected": True, "latency_ms": 1.0, "details": "Anthropic yapılandırması hazır.", "model": self.model}
+        t0 = time.perf_counter()
+        try:
+            with httpx.Client(timeout=8.0) as client:
+                resp = client.get(
+                    "https://api.anthropic.com/v1/models",
+                    headers={
+                        "x-api-key": self.api_key,
+                        "anthropic-version": "2023-06-01"
+                    }
+                )
+                latency = round((time.perf_counter() - t0) * 1000, 1)
+                if resp.status_code == 200:
+                    return {"connected": True, "latency_ms": latency, "details": "Anthropic API bağlantısı başarılı.", "model": self.model}
+                return {"connected": False, "latency_ms": latency, "details": AiPrivacyFilter.scrub_secrets_from_log(f"HTTP {resp.status_code}: {resp.text[:120]}"), "model": self.model}
+        except Exception as e:
+            return {"connected": False, "latency_ms": 0.0, "details": f"Bağlantı hatası: {AiPrivacyFilter.scrub_secrets_from_log(str(e))}", "model": self.model}
 
     def generate(
         self,
@@ -242,17 +308,27 @@ class AnthropicProvider(BaseAiProvider):
             "x-api-key": self.api_key,
             "anthropic-version": "2023-06-01"
         }
+        history = [m for m in (kwargs.get("messages") or []) if m.get("role") in ("user", "assistant")]
+        messages = [*history, {"role": "user", "content": user_prompt}]
         body = {
             "model": self.model,
             "system": system_prompt,
-            "messages": [{"role": "user", "content": user_prompt}],
+            "messages": messages,
             "max_tokens": kwargs.get("max_tokens", 600),
             "temperature": kwargs.get("temperature", 0.3)
         }
+        timeout = float(kwargs.get("timeout", 15.0))
+        max_retries = int(kwargs.get("max_retries", 2))
 
-        with httpx.Client(timeout=15.0) as client:
-            resp = client.post(url, headers=headers, json=body)
-            resp.raise_for_status()
+        with httpx.Client(timeout=timeout) as client:
+            resp = _execute_with_retry(
+                lambda: client.post(url, headers=headers, json=body),
+                max_retries=max_retries
+            )
+            try:
+                resp.raise_for_status()
+            except httpx.HTTPStatusError as he:
+                raise RuntimeError(AiPrivacyFilter.scrub_secrets_from_log(str(he))) from he
             data = resp.json()
             return data["content"][0]["text"].strip()
 
@@ -314,18 +390,22 @@ class OllamaProvider(BaseAiProvider):
     ) -> str:
         target_url = f"{self.endpoint_url}/v1/chat/completions"
         headers = {"Content-Type": "application/json", "Authorization": "Bearer ollama"}
+        history = kwargs.get("messages") or []
+        messages = [{"role": "system", "content": system_prompt}, *history, {"role": "user", "content": user_prompt}]
         body = {
             "model": self.model,
-            "messages": [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt}
-            ],
+            "messages": messages,
             "temperature": kwargs.get("temperature", 0.3),
             "max_tokens": kwargs.get("max_tokens", 600)
         }
+        timeout = float(kwargs.get("timeout", 30.0))
+        max_retries = int(kwargs.get("max_retries", 0))
 
-        with httpx.Client(timeout=30.0) as client:
-            resp = client.post(target_url, headers=headers, json=body)
+        with httpx.Client(timeout=timeout) as client:
+            resp = _execute_with_retry(
+                lambda: client.post(target_url, headers=headers, json=body),
+                max_retries=max_retries
+            )
             resp.raise_for_status()
             data = resp.json()
             return data["choices"][0]["message"]["content"].strip()

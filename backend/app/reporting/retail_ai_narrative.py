@@ -66,13 +66,20 @@ def generate_internal_retail_nlg(briefing: Dict[str, Any]) -> str:
     )
     paragraphs.append(p2)
 
-    # Paragraf 3: Şube Karşılaştırması
+    # Paragraf 3: Şube Karşılaştırması (İzleme Listesindeki Şube & Yetkili Bilgileriyle)
     if branches:
+        total_monitored = briefing.get("total_branches_count", len(branches) + len(missing))
         best = chain.get("best_branch", "")
         lowest = chain.get("lowest_branch", "")
+        by_name = {b.get("branch_name"): b for b in branches}
+        best_mgr = (by_name.get(best) or {}).get("manager_name")
+        low_mgr = (by_name.get(lowest) or {}).get("manager_name")
+        best_lbl = f"{best} (Yetkili: {best_mgr})" if best_mgr else best
+        low_lbl = f"{lowest} (Yetkili: {low_mgr})" if low_mgr else lowest
         p3 = (
-            f"Şube performanslarında; {best} en yüksek ciro katkısını sağlarken, "
-            f"{lowest} hedefin altında kalarak dikkat çekmiştir. "
+            f"İzleme listesindeki {total_monitored} şubenin {len(branches)} tanesinden veri alınmıştır. "
+            f"Şube performanslarında; {best_lbl} en yüksek ciro katkısını sağlarken, "
+            f"{low_lbl} hedefin altında kalarak dikkat çekmiştir. "
             f"Fire kontrolünde şubeler arası disiplin farkı operasyonel marjlara doğrudan yansımıştır."
         )
         paragraphs.append(p3)
@@ -95,28 +102,41 @@ def generate_internal_retail_nlg(briefing: Dict[str, Any]) -> str:
 
 def generate_retail_ai_narrative(
     briefing: Dict[str, Any],
-    provider: Optional[str] = None
+    provider: Optional[str] = None,
+    allow_remote: bool = True,
+    anonymize_entities: bool = False
 ) -> str:
-    """Seçilen AI sağlayıcısına göre yönetici anlatım metni üretir."""
+    """Seçilen AI sağlayıcısına göre yönetici anlatım metni üretir (allowlist gizlilik korumalı)."""
     from backend.app.core.ai.router import ai_router
+    from backend.app.core.ai.privacy_filter import AiPrivacyFilter
 
-    prov = provider or settings.AI_PROVIDER
+    prov = (provider or settings.AI_PROVIDER or "INTERNAL").upper()
 
     if prov == "INTERNAL" or not settings.AI_ENABLED:
         return generate_internal_retail_nlg(briefing)
 
+    # Prompt oluşturulmadan önce allowlist gizlilik filtresinden geçir (ham veri/PII sızmasını önle)
+    filtered_summary, _ = AiPrivacyFilter.filter_payload(
+        {
+            "report_date": briefing.get("report_date"),
+            "chain_summary": briefing.get("chain_summary") or {},
+            "branches": briefing.get("branches") or [],
+            "missing_branches": briefing.get("missing_branches") or [],
+            "skt_alerts_count": len(briefing.get("skt_alerts") or [])
+        },
+        anonymize_entities=anonymize_entities
+    )
+
     prompt = (
-        "Sen perakende şarküteri zinciri genel müdür yardımcısısın. "
+        "Sen çok şubeli perakende zinciri genel müdür yardımcısısın. "
         "Aşağıda Python tarafından kuruşu kuruşuna hesaplanmış doğrulanmış günlük şube brifingi verileri bulunmaktadır. "
         "ASLA yeni sayı uydurma veya hesaplama yapma. Sadece bu rakamları kullanarak yönetim kurulu diliyle "
         "özetleyici, çarpıcı ve aksiyon odaklı 3 paragraflık bir sabah değerlendirmesi yaz:\n"
-        f"{briefing.get('chain_summary')}\n"
-        f"Şubeler: {briefing.get('branches')}\n"
-        f"Eksik Veriler: {briefing.get('missing_branches')}"
+        f"{filtered_summary}"
     )
 
     system_prompt = (
-        "Sen deneyimli bir perakende ve şarküteri operasyon direktörüsün. "
+        "Sen deneyimli bir perakende operasyon direktörüsün. "
         "Yalnızca verilen doğrulanmış verileri kullan; asla yeni sayı veya iddia uydurma."
     )
 
@@ -125,8 +145,9 @@ def generate_retail_ai_narrative(
         user_prompt=prompt,
         context=briefing,
         preferred_provider=prov,
-        allow_remote=True,
-        privacy_filter_enabled=True
+        allow_remote=allow_remote,
+        privacy_filter_enabled=True,
+        anonymize_entities=anonymize_entities
     )
     return res.get("text") or generate_internal_retail_nlg(briefing)
 

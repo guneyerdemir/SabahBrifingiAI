@@ -70,20 +70,20 @@ class ModuleSelectDialog(QDialog):
         )
         cards_layout.addWidget(mfg_card)
 
-        # Kart 2: Şarküteri & Perakende Modülü
+        # Kart 2: Perakende Modülü
         retail_card = self._create_card(
-            icon="🧀",
-            title="Şarküteri & Perakende",
-            subtitle="Çok Şubeli Gıda & Şarküteri",
-            badge="Gurme Şarküteri A.Ş.",
+            icon="🏪",
+            title="Perakende Modülü",
+            subtitle="Çok Şubeli Perakende & Mağazacılık",
+            badge="Tüm Perakende İşletmeleri İçin",
             items=[
                 "• Çok şubeli ciro, işlem hacmi ve ortalama işlem tutarı",
-                "• Satış brüt kârı ve doğrudan tezgâh firesi",
-                "• Yaklaşan SKT risk radarı & FEFO maliyet",
-                "• Kesim firesi kapitalizasyonu & transfer"
+                "• Satış brüt kârı ve doğrudan fire / zayiat analizi",
+                "• Yaklaşan SKT / stok risk radarı & FEFO maliyet",
+                "• Şube bazlı yetkili izleme, hedef ve kârlılık karnesi"
             ],
             accent_color="#34d399",
-            btn_text="🧀 Şarküteri Modülüne Gir",
+            btn_text="🏪 Perakende Modülüne Gir",
             module_key="RETAIL"
         )
         cards_layout.addWidget(retail_card)

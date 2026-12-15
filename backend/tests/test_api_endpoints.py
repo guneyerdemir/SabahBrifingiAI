@@ -2,13 +2,39 @@ import pytest
 import io
 import json
 from fastapi.testclient import TestClient
-from backend.app.main import app
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from backend.app.main import app, init_database
+from backend.app.models.base import Base, get_db
 from backend.app.core.auth import get_current_user, AuthenticatedUser
 
-client = TestClient(app)
+_test_engine = create_engine(
+    "sqlite:///:memory:",
+    connect_args={"check_same_thread": False},
+    poolclass=StaticPool
+)
+_TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=_test_engine)
+
+
+@pytest.fixture(scope="module", autouse=True)
+def setup_isolated_db():
+    init_database(target_engine=_test_engine, db_url="sqlite:///:memory:")
+    yield
+    Base.metadata.drop_all(bind=_test_engine)
+
 
 @pytest.fixture(autouse=True)
-def setup_auth_override():
+def setup_auth_and_db_override():
+    def _override_get_db():
+        db = _TestingSessionLocal()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[get_db] = _override_get_db
     app.dependency_overrides[get_current_user] = lambda: AuthenticatedUser(
         id="USR-TEST-ADMIN",
         tenant_id="T-RET",
@@ -18,6 +44,10 @@ def setup_auth_override():
     )
     yield
     app.dependency_overrides.pop(get_current_user, None)
+    app.dependency_overrides.pop(get_db, None)
+
+
+client = TestClient(app)
 
 def test_health_check():
     response = client.get("/health")

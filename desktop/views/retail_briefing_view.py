@@ -59,10 +59,10 @@ class RetailBriefingView(QWidget):
 
         t_box = QVBoxLayout()
         t_box.setSpacing(2)
-        self.title_lbl = QLabel(f"📄 Şarküteri Sabah Yönetici Brifingi — {self.current_date}")
+        self.title_lbl = QLabel(f"📄 Perakende Sabah Yönetici Brifingi — {self.current_date}")
         self.title_lbl.setStyleSheet(f"font-size: 16px; font-weight: 800; color: {TEXT_BRIGHT};")
 
-        sub_lbl = QLabel("Çok Şubeli Şarküteri Zinciri İçin Günlük Karar Destek ve Çift Kârlılık Karnesi")
+        sub_lbl = QLabel("Çok Şubeli Perakende İşletmeleri İçin Günlük Karar Destek ve Çift Kârlılık Karnesi")
         sub_lbl.setStyleSheet(f"font-size: 12px; color: {TEXT_MUTED};")
         t_box.addWidget(self.title_lbl)
         t_box.addWidget(sub_lbl)
@@ -199,7 +199,7 @@ class RetailBriefingView(QWidget):
 
     def refresh_data(self, target_date: date):
         self.current_date = target_date
-        self.title_lbl.setText(f"📄 Şarküteri Sabah Yönetici Brifingi — {self.current_date}")
+        self.title_lbl.setText(f"📄 Perakende Sabah Yönetici Brifingi — {self.current_date}")
 
         try:
             briefing = DataService.get_retail_briefing(self.current_date)
@@ -279,6 +279,20 @@ class RetailBriefingView(QWidget):
             logging.error(f"RetailBriefingView refresh error: {e}", exc_info=True)
 
     def _open_pdf(self):
+        win = self.window()
+        if win is not None and hasattr(win, "_check_feature_access"):
+            if not win._check_feature_access("pdf_export", "Perakende PDF Raporu"):
+                return
+        else:
+            from backend.app.core.licensing import is_feature_allowed, get_effective_access_state
+            state = get_effective_access_state()
+            if not is_feature_allowed("pdf_export", state):
+                QMessageBox.warning(
+                    self,
+                    "Deneme Süresi Sona Erdi",
+                    state.get("warning_message") or "PDF raporu oluşturma özelliği deneme süresi dolduğu için devre dışı bırakılmıştır."
+                )
+                return
         try:
             pdf_path = DataService.export_retail_pdf(self.current_date)
             os.startfile(pdf_path)

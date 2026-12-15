@@ -1,0 +1,4 @@
+﻿Tarih;Vardiya;Makine Kodu;Ürün Kodu;Planlanan Adet;Gerçekleşen Adet;Fire Adedi;Duruş Süresi (dk);Duruş Nedeni;Sipariş No;Müşteri;Sipariş Adedi;Teslim Edilen;Planlanan Termin
+2026-12-14;V1;ENJ-02;PRD-102;4000;3100;190;95;Kalıp Değişimi;SIP-9001;Borusan Otomotiv;5000;3200;2026-12-13
+2026-12-14;V1;CNC-01;PRD-201;1500;1280;45;65;Takım Kırılması;SIP-9002;Schneider Elektrik;3000;2400;2026-12-15
+2026-12-14;V2;PRS-01;PRD-301;6000;5400;120;30;Planlı Bakım;SIP-9003;ECA Pres Valf;2500;2500;2026-12-15

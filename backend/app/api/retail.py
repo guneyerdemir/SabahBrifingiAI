@@ -34,6 +34,8 @@ from backend.app.core.types import UnitConverter
 from backend.app.core.auth import (
     get_current_user,
     get_current_tenant_id,
+    assert_branch_access,
+    log_security_violation,
     require_roles,
     AuthenticatedUser
 )
@@ -104,19 +106,64 @@ class CuttingPrepRequest(BaseModel):
 
 # --- Uç Noktalar ---
 
+def _resolve_briefing_branch_scope(
+    db: Session,
+    tenant_id: str,
+    current_user: AuthenticatedUser,
+    requested_branch_id: Optional[str]
+) -> Optional[List[str]]:
+    """
+    Brifing ve PDF uç noktaları için kullanıcının yetkili şube kapsamını çözer.
+    - Şube kısıtlı kullanıcı (tek veya çoklu şube) yalnızca kendi yetkili şubelerini görebilir.
+    - İstemci farklı bir şube isterse 403 Forbidden + güvenlik denetim logu üretir.
+    """
+    allowed = current_user.get_authorized_branch_ids()
+    if requested_branch_id is not None:
+        cleaned = assert_branch_access(
+            current_user,
+            requested_branch_id,
+            action="retail_briefing_read",
+            require_branch_id=True
+        )
+        branch = db.query(Branch).filter(
+            Branch.id == cleaned,
+            Branch.tenant_id == tenant_id,
+            Branch.is_active == True
+        ).first()
+        if not branch:
+            log_security_violation(
+                "RETAIL_BRIEFING_CROSS_TENANT_OR_UNKNOWN_BRANCH",
+                user=current_user,
+                details={"requested_branch_id": cleaned, "tenant_id": tenant_id}
+            )
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Güvenlik İhlali: Belirtilen şube ({cleaned}) bu işletmeye ait değil veya erişim yetkiniz yok."
+            )
+        return [branch.id]
+    return allowed
+
+
 @router.get("/briefing/latest")
 def get_latest_briefing(
     target_date: Optional[date] = None,
+    branch_id: Optional[str] = Query(None),
     tenant_id: str = Depends(get_current_tenant_id),
     current_user: AuthenticatedUser = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    """Güncel Sabah Yönetici Brifingini ve AI anlatımını döner."""
+    """Güncel Sabah Yönetici Brifingini ve AI anlatımını döner (tenant ve şube izolasyonlu)."""
     tenant = db.query(RetailTenant).filter(RetailTenant.id == tenant_id, RetailTenant.is_active == True).first()
     if not tenant:
         raise HTTPException(status_code=404, detail="Sistemde aktif işletme (tenant) bulunamadı.")
 
-    briefing = generate_retail_morning_briefing(db, tenant_id=tenant.id, target_date=target_date)
+    allowed_branches = _resolve_briefing_branch_scope(db, tenant.id, current_user, branch_id)
+    briefing = generate_retail_morning_briefing(
+        db,
+        tenant_id=tenant.id,
+        target_date=target_date,
+        allowed_branch_ids=allowed_branches
+    )
     narrative = generate_retail_ai_narrative(briefing)
     briefing["ai_narrative"] = narrative
     briefing["tenant_name"] = tenant.name
@@ -126,16 +173,23 @@ def get_latest_briefing(
 @router.get("/briefing/pdf")
 def download_briefing_pdf(
     target_date: Optional[date] = None,
+    branch_id: Optional[str] = Query(None),
     tenant_id: str = Depends(get_current_tenant_id),
     current_user: AuthenticatedUser = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    """Sabah Brifingi A4 PDF dokümanını oluşturur ve indirir."""
+    """Sabah Brifingi A4 PDF dokümanını oluşturur ve indirir (tenant ve şube izolasyonlu)."""
     tenant = db.query(RetailTenant).filter(RetailTenant.id == tenant_id, RetailTenant.is_active == True).first()
     if not tenant:
         raise HTTPException(status_code=404, detail="Sistemde aktif işletme bulunamadı.")
 
-    briefing = generate_retail_morning_briefing(db, tenant_id=tenant.id, target_date=target_date)
+    allowed_branches = _resolve_briefing_branch_scope(db, tenant.id, current_user, branch_id)
+    briefing = generate_retail_morning_briefing(
+        db,
+        tenant_id=tenant.id,
+        target_date=target_date,
+        allowed_branch_ids=allowed_branches
+    )
     narrative = generate_retail_ai_narrative(briefing)
     pdf_path = export_retail_briefing_to_pdf(briefing, narrative, tenant_name=tenant.name)
 
@@ -159,14 +213,20 @@ def sync_branch_events(
     - Yalnızca `ERP_SALES_IMPORT` ve `ERP_SPOILAGE_IMPORT` salt okunur analiz aktarım olayları kabul edilir.
     - Tüm kayıtlar oturumdaki doğrulanmış `tenant_id` ve `request.branch_id` ile sınırlandırılır.
     """
-    if current_user.branch_id and current_user.branch_id != request.branch_id:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"Yetkisiz şube: Yalnızca yetkili olduğunuz şube ({current_user.branch_id}) için olay senkronize edebilirsiniz."
-        )
+    target_branch_id = assert_branch_access(
+        current_user,
+        request.branch_id,
+        action="erp_sync_events",
+        require_branch_id=True
+    )
 
-    branch = db.query(Branch).filter(Branch.id == request.branch_id, Branch.tenant_id == tenant_id).first()
+    branch = db.query(Branch).filter(Branch.id == target_branch_id, Branch.tenant_id == tenant_id).first()
     if not branch:
+        log_security_violation(
+            "ERP_SYNC_CROSS_TENANT_BRANCH",
+            user=current_user,
+            details={"requested_branch_id": target_branch_id, "tenant_id": tenant_id}
+        )
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Belirtilen şube ({request.branch_id}) bu işletmeye (tenant) ait değil veya bulunamadı."
@@ -216,11 +276,29 @@ def sync_branch_events(
 
             # Payload tenant/branch manipülasyonuna karşı çapraz doğrulama
             if p.get("tenant_id") and p.get("tenant_id") != tenant_id:
+                log_security_violation(
+                    "ERP_SYNC_PAYLOAD_TENANT_SPOOF",
+                    user=current_user,
+                    details={"event_uuid": ev.event_uuid, "payload_tenant_id": p.get("tenant_id")}
+                )
                 raise ValueError("Payload tenant_id, oturum kiracısı ile uyuşmuyor.")
             if p.get("branch_id") and p.get("branch_id") != request.branch_id:
+                log_security_violation(
+                    "ERP_SYNC_PAYLOAD_BRANCH_SPOOF",
+                    user=current_user,
+                    details={"event_uuid": ev.event_uuid, "payload_branch_id": p.get("branch_id")}
+                )
                 raise ValueError("Payload branch_id, hedef şube ile uyuşmuyor.")
             if ev.branch_id != request.branch_id:
+                log_security_violation(
+                    "ERP_SYNC_EVENT_BRANCH_MISMATCH",
+                    user=current_user,
+                    details={"event_uuid": ev.event_uuid, "event_branch_id": ev.branch_id}
+                )
                 raise ValueError("Olay branch_id, istek şubesi ile uyuşmuyor.")
+
+            tx_result_status = "SYNCED"
+            tx_unallocated_qty = Decimal("0.000")
 
             if ev_type_upper == "ERP_SALES_IMPORT":
                 # Salt okunur ERP satış verisinin analiz veritabanına aktarımı
@@ -245,6 +323,7 @@ def sync_branch_events(
                 db.flush()
 
                 tx_cogs = Decimal("0.00")
+                unallocated_details = []
                 for it in p.get("items", []):
                     prod = db.query(Product).filter(
                         Product.id == it["product_id"],
@@ -253,11 +332,12 @@ def sync_branch_events(
                     if not prod:
                         raise ValueError(f"Ürün ({it['product_id']}) bu işletmeye ait değil veya bulunamadı.")
 
+                    item_unit = it.get("unit", prod.unit or "KG")
                     item = SalesItem(
                         transaction_id=tx.id,
                         product_id=prod.id,
                         quantity=Decimal(str(it["quantity"])),
-                        unit=it.get("unit", "KG"),
+                        unit=item_unit,
                         unit_price_inc_vat=Decimal(str(it["unit_price_inc_vat"])),
                         discount_amount=Decimal(str(it.get("discount_amount", 0.0))),
                         net_amount_ex_vat=Decimal(str(it["net_amount_ex_vat"])),
@@ -267,7 +347,7 @@ def sync_branch_events(
                     db.add(item)
                     db.flush()
 
-                    # Analitik maliyet (COGS/FEFO) hesaplaması
+                    # Analitik maliyet (COGS/FEFO) hesaplaması (tenant + birim kontrollü)
                     allocs, item_cost, unalloc = allocate_sales_item_fefo(
                         db=db,
                         branch_id=request.branch_id,
@@ -275,12 +355,25 @@ def sync_branch_events(
                         required_qty=Decimal(str(it["quantity"])),
                         sales_item_id=item.id,
                         event_uuid=ev.event_uuid,
-                        sales_date=tx.transaction_time.date() if tx.transaction_time else None
+                        sales_date=tx.transaction_time.date() if tx.transaction_time else None,
+                        tenant_id=tenant_id,
+                        unit=item_unit
                     )
                     item.total_cost_amount = item_cost
                     tx_cogs += item_cost
+                    if unalloc > Decimal("0.000"):
+                        tx_unallocated_qty += unalloc
+                        unallocated_details.append(f"{prod.sku_code}:{unalloc}")
 
                 tx.total_cost_amount = tx_cogs
+                if tx_unallocated_qty > Decimal("0.000"):
+                    # Eksik stok tahsisinde işlem otomatik COMPLETED yapılmaz; mutabakata alınır
+                    tx.status = "RECONCILIATION_REQ"
+                    tx.notes = (
+                        f"{tx.notes or ''} | EKSIK_FEFO_TAHSIS: {', '.join(unallocated_details)} "
+                        f"(Maliyet eksik; stok mutabakatı gerekli)"
+                    ).strip(" |")
+                    tx_result_status = "RECONCILIATION_REQ"
 
             elif ev_type_upper == "ERP_SPOILAGE_IMPORT":
                 # ERP kaynaklı fire verisinin analiz veritabanına salt okunur aktarımı
@@ -321,7 +414,11 @@ def sync_branch_events(
 
             db.commit()
             processed_count += 1
-            results.append({"event_uuid": ev.event_uuid, "status": "SYNCED"})
+            res_entry = {"event_uuid": ev.event_uuid, "status": tx_result_status}
+            if tx_unallocated_qty > Decimal("0.000"):
+                res_entry["unallocated_qty"] = str(tx_unallocated_qty)
+                res_entry["cost_complete"] = False
+            results.append(res_entry)
 
         except Exception as e:
             db.rollback()
@@ -417,11 +514,12 @@ def confirm_sales_upload(
     Önizlemesi onaylanan Excel/CSV satış verisini YALNIZCA yerel analiz veritabanına aktarır.
     Kaynak ERP'ye yazmaz; satış fişi, kasa hareketi, fatura veya tahsilat oluşturmaz.
     """
-    if current_user.branch_id and current_user.branch_id != branch_id:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"Yetkisiz şube: Yalnızca yetkili olduğunuz şube ({current_user.branch_id}) için veri yükleyebilirsiniz."
-        )
+    branch_id = assert_branch_access(
+        current_user,
+        branch_id,
+        action="upload_sales_confirm",
+        require_branch_id=True
+    )
 
     suffix = Path(file.filename or "").suffix.lower()
     if suffix not in [".xlsx", ".xls", ".csv"]:
@@ -546,8 +644,9 @@ def list_retail_branches(
         Branch.tenant_id == tenant_id,
         Branch.is_active == True
     )
-    if current_user.branch_id:
-        query = query.filter(Branch.id == current_user.branch_id)
+    allowed_branches = current_user.get_authorized_branch_ids()
+    if allowed_branches is not None:
+        query = query.filter(Branch.id.in_(allowed_branches))
     branches = query.order_by(Branch.code.asc()).all()
     return [
         {

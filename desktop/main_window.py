@@ -9,7 +9,7 @@ from datetime import date, datetime
 from typing import Optional
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QHBoxLayout, QVBoxLayout,
-    QStackedWidget, QMessageBox
+    QStackedWidget, QMessageBox, QFrame, QLabel, QPushButton
 )
 from PySide6.QtCore import Qt, QTimer
 
@@ -39,8 +39,9 @@ from backend.app.services.folder_watcher_service import FolderWatcherService
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, initial_module: Optional[str] = None):
+    def __init__(self, initial_module: Optional[str] = None, skip_branch_onboarding: bool = False):
         super().__init__()
+        self._skip_branch_onboarding = skip_branch_onboarding
         self.resize(1340, 840)
         self.setMinimumSize(1100, 700)
         self.setStyleSheet(MAIN_STYLESHEET)
@@ -59,11 +60,16 @@ class MainWindow(QMainWindow):
 
         # 2. Tarihi Tespit Et
         if self.active_module == "RETAIL":
+            if not self._skip_branch_onboarding and not DataService.is_retail_branch_onboarding_done():
+                from desktop.dialogs.branch_setup_dialog import BranchSetupDialog
+                b_dlg = BranchSetupDialog(parent=None, is_onboarding=True)
+                b_dlg.exec()
             self.current_date = DataService.get_retail_latest_date()
         else:
             self.current_date = DataService.get_latest_date()
 
         self._init_ui()
+        self._refresh_access_state()
         self._apply_active_module(self.active_module)
         self._init_folder_watcher_timer()
 
@@ -95,6 +101,21 @@ class MainWindow(QMainWindow):
         self.header.search_changed.connect(self._on_search)
         self.header.module_switch_clicked.connect(self._open_module_selector)
         content_layout.addWidget(self.header)
+
+        # Deneme / Lisans Durum Bandı (Tam lisanslı modda gizlidir)
+        self.trial_banner = QFrame()
+        tb_layout = QHBoxLayout(self.trial_banner)
+        tb_layout.setContentsMargins(12, 6, 12, 6)
+        tb_layout.setSpacing(10)
+        self.trial_banner_lbl = QLabel("")
+        self.trial_banner_lbl.setWordWrap(True)
+        self.trial_activate_btn = QPushButton("🔓 Tam Sürümü Etkinleştir")
+        self.trial_activate_btn.setCursor(Qt.PointingHandCursor)
+        self.trial_activate_btn.clicked.connect(self._open_license_activation_dialog)
+        tb_layout.addWidget(self.trial_banner_lbl, 1)
+        tb_layout.addWidget(self.trial_activate_btn)
+        self.trial_banner.setVisible(False)
+        content_layout.addWidget(self.trial_banner)
 
         # Sayfa Yığını (QStackedWidget)
         self.stack = QStackedWidget()
@@ -159,8 +180,79 @@ class MainWindow(QMainWindow):
         self.watcher_timer.start(60000) # 60 saniye
         self.last_auto_import_date = None
 
+    def _refresh_access_state(self):
+        """Aktif lisans / 15 günlük deneme durumunu günceller ve durum bandını yönetir."""
+        from backend.app.core.licensing import get_effective_access_state
+        self.access_state = get_effective_access_state()
+        mode = self.access_state.get("mode")
+
+        if mode == "TRIAL_ACTIVE":
+            days_rem = self.access_state.get("days_remaining", 0)
+            self.trial_banner.setStyleSheet(
+                "QFrame { background-color: #172554; border: 1px solid #38bdf8; border-radius: 6px; }"
+            )
+            self.trial_banner_lbl.setText(
+                f"🎁 15 Günlük Ücretsiz Deneme Sürümü — {days_rem} gün kaldı. "
+                f"Tüm özellikler aktif. Satın alma: {self.access_state.get('support_email')}"
+            )
+            self.trial_banner_lbl.setStyleSheet("color: #bae6fd; font-size: 12px; font-weight: 600;")
+            self.trial_activate_btn.setText("🔐 Lisans Anahtarı Gir / Satın Al")
+            self.trial_activate_btn.setStyleSheet(
+                "QPushButton { background: #38bdf8; color: #0b0f17; border: none; border-radius: 5px; "
+                "padding: 5px 12px; font-weight: 800; font-size: 11.5px; }"
+            )
+            self.trial_banner.setVisible(True)
+        elif mode == "TRIAL_EXPIRED":
+            self.trial_banner.setStyleSheet(
+                "QFrame { background-color: #450a0a; border: 1px solid #ef4444; border-radius: 6px; }"
+            )
+            self.trial_banner_lbl.setText(
+                "⚠️ 15 Günlük Deneme Süresi Doldu (Kısıtlı Mod) — Yeni Excel/CSV yükleme, PDF raporu, "
+                "AI değerlendirme ve otomatik klasör izleme devre dışı bırakıldı."
+            )
+            self.trial_banner_lbl.setStyleSheet("color: #fecaca; font-size: 12px; font-weight: 700;")
+            self.trial_activate_btn.setText("🔓 Tam Sürümü Etkinleştir")
+            self.trial_activate_btn.setStyleSheet(
+                "QPushButton { background: #f59e0b; color: #0b0f17; border: none; border-radius: 5px; "
+                "padding: 5px 14px; font-weight: 800; font-size: 11.5px; }"
+            )
+            self.trial_banner.setVisible(True)
+        else:
+            self.trial_banner.setVisible(False)
+
+    def _open_license_activation_dialog(self):
+        from desktop.dialogs.license_dialog import LicenseDialog
+        dlg = LicenseDialog(self, initial_tab="activate")
+        if dlg.exec() == LicenseDialog.Accepted:
+            self._refresh_access_state()
+            self._refresh_all_views()
+
+    def _check_feature_access(self, feature_key: str, feature_label: str) -> bool:
+        """Deneme süresi dolduğunda kısıtlanan özellikler için uyarı ve lisans aktivasyon akışı açar."""
+        from backend.app.core.licensing import is_feature_allowed, get_effective_access_state
+        self.access_state = get_effective_access_state()
+        if is_feature_allowed(feature_key, self.access_state):
+            return True
+
+        reply = QMessageBox.warning(
+            self,
+            "Deneme Süresi Doldu — Özellik Kısıtlandı",
+            f"15 günlük ücretsiz deneme süreniz dolduğu için '{feature_label}' özelliği devre dışı bırakılmıştır.\n\n"
+            f"Satın alma ve lisans anahtarı için: {self.access_state.get('support_email')}\n\n"
+            "Şimdi lisans anahtarınızı girmek ister misiniz?",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.Yes
+        )
+        if reply == QMessageBox.Yes:
+            self._open_license_activation_dialog()
+            return is_feature_allowed(feature_key, self.access_state)
+        return False
+
     def _check_folder_schedule(self):
         """Ayarlanan saat geldiğinde klasörü otomatik tara ve içe aktar."""
+        from backend.app.core.licensing import is_feature_allowed
+        if not is_feature_allowed("folder_watcher"):
+            return
         try:
             cfg = FolderWatcherService.get_config()
             if not cfg.get("auto_import_enabled", True):
@@ -187,6 +279,11 @@ class MainWindow(QMainWindow):
         """Aktif modülü ayarlar, tüm alt ekranları ve verileri tam izole şekilde senkronize eder."""
         self.active_module = module_name
         DataService.set_active_module(module_name)
+
+        if module_name == "RETAIL" and not self._skip_branch_onboarding and not DataService.is_retail_branch_onboarding_done():
+            from desktop.dialogs.branch_setup_dialog import BranchSetupDialog
+            b_dlg = BranchSetupDialog(parent=self, is_onboarding=True)
+            b_dlg.exec()
 
         info = DataService.get_company_info()
         mod_idx = 1 if module_name == "RETAIL" else 0
@@ -258,6 +355,8 @@ class MainWindow(QMainWindow):
         self._refresh_all_views()
 
     def _open_upload_dialog(self):
+        if not self._check_feature_access("excel_upload", "Excel / CSV Veri İçe Aktarma"):
+            return
         dlg = UploadDialog(self)
         dlg.upload_success.connect(self._on_upload_success)
         dlg.exec()
@@ -271,6 +370,8 @@ class MainWindow(QMainWindow):
         self._refresh_all_views()
 
     def _open_pdf(self):
+        if not self._check_feature_access("pdf_export", "A4 PDF Raporu Oluşturma"):
+            return
         try:
             if self.active_module == "RETAIL":
                 pdf_path = DataService.export_retail_pdf(self.current_date)
@@ -281,9 +382,11 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "PDF Hatası", f"PDF üretilirken hata oluştu: {str(e)}")
 
     def _run_ai_analysis(self):
+        if not self._check_feature_access("ai_analysis", "AI Yönetici Değerlendirmesi"):
+            return
         self.stack.setCurrentIndex(4) # Sabah brifingi sekmesine geç
         self.sidebar._set_active_by_page_index(4)
-        mod_name = "şarküteri" if self.active_module == "RETAIL" else "üretim"
+        mod_name = "perakende" if self.active_module == "RETAIL" else "üretim"
         QMessageBox.information(
             self, "Yapay Zekâ Analizi",
             f"{self.current_date} tarihli {mod_name} verileri için yapay zekâ değerlendirmesi güncellendi!"

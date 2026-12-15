@@ -1,8 +1,37 @@
 import pytest
 from fastapi.testclient import TestClient
-from backend.app.main import app
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from backend.app.main import app, init_database
+from backend.app.models.base import Base, get_db
 from backend.app.reporting.ai_assistant import generate_internal_nlg_narrative, generate_ai_narrative
 from backend.app.core.config import settings
+
+_ai_test_engine = create_engine(
+    "sqlite:///:memory:",
+    connect_args={"check_same_thread": False},
+    poolclass=StaticPool
+)
+_AiTestingSession = sessionmaker(autocommit=False, autoflush=False, bind=_ai_test_engine)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_ai_assistant_db():
+    init_database(target_engine=_ai_test_engine, db_url="sqlite:///:memory:")
+
+    def _override_db():
+        db = _AiTestingSession()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[get_db] = _override_db
+    yield
+    app.dependency_overrides.pop(get_db, None)
+
 
 client = TestClient(app)
 

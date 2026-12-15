@@ -23,7 +23,84 @@ from backend.app.core.config import settings
 logger = logging.getLogger("sabahbrifingi.backup_service")
 
 BACKUP_DIR = Path(settings.DATA_DIR) / "backups"
-BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+ALLOWED_BACKUP_EXTENSIONS = {".db", ".dump"}
+
+
+def _resolve_backup_dir(backup_dir: Optional[Union[str, Path]] = None, create: bool = True) -> Path:
+    """
+    Yedekleme dizinini çözümler. Testlerde izole geçici dizin geçirilebilir veya
+    BACKUP_DIR monkeypatch edilebilir; global gerçek yedek klasörüne yazmayı engeller.
+    """
+    target_dir = Path(backup_dir) if backup_dir is not None else Path(BACKUP_DIR)
+    if create:
+        target_dir.mkdir(parents=True, exist_ok=True)
+    return target_dir
+
+
+def _assert_safe_backup_path(
+    backup_file_path: Union[str, Path],
+    allowed_root: Optional[Union[str, Path]] = None,
+    expected_extension: Optional[str] = None
+) -> Path:
+    """
+    Yedek dosya yolunu path traversal, symlink, izinli uzantı ve yetkili kök dizin
+    kurallarına göre fail-closed doğrular.
+    """
+    raw_str = str(backup_file_path)
+    if ".." in raw_str:
+        raise ValueError("Güvenlik İhlali: Geçersiz yedek dosya yolu (Path traversal engellendi).")
+
+    raw_path = Path(backup_file_path)
+    if os.path.islink(str(raw_path)) or raw_path.is_symlink():
+        raise ValueError("Güvenlik İhlali: Sembolik bağlantı (symlink) üzerinden yedek erişimi engellendi.")
+
+    resolved = raw_path.resolve()
+
+    # İzinli kök dizin denetimi (verilmişse mutlaka bu dizinin içinde olmalı)
+    if allowed_root is not None:
+        root_resolved = Path(allowed_root).resolve()
+        if not resolved.is_relative_to(root_resolved):
+            raise ValueError(
+                f"Güvenlik İhlali: Yetkisiz yedek dosya yolu '{resolved}'. "
+                f"Yalnızca '{root_resolved}' dizini altındaki yedeklere izin verilir."
+            )
+
+    # Uzantı denetimi
+    suffix = resolved.suffix.lower()
+    if suffix not in ALLOWED_BACKUP_EXTENSIONS:
+        raise ValueError(
+            f"Geçersiz yedek dosya uzantısı: '{suffix or '(yok)'}'. "
+            f"Yalnızca {sorted(ALLOWED_BACKUP_EXTENSIONS)} uzantıları desteklenir."
+        )
+    if expected_extension and suffix != expected_extension.lower():
+        raise ValueError(
+            f"Veritabanı sürücüsü ile uyumsuz yedek dosya uzantısı: '{suffix}'. "
+            f"Beklenen uzantı: '{expected_extension}'."
+        )
+
+    if not resolved.exists() or not resolved.is_file():
+        raise FileNotFoundError(f"Yedek dosyası mevcut değil: {backup_file_path}")
+
+    return resolved
+
+
+def _collect_sqlite_table_counts(db_path: Path) -> Dict[str, int]:
+    """SQLite veritabanındaki kullanıcı tabloları ve satır sayılarını metadata için toplar."""
+    counts: Dict[str, int] = {}
+    conn = sqlite3.connect(str(db_path))
+    try:
+        cur = conn.cursor()
+        tables = [
+            row[0] for row in cur.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%';"
+            ).fetchall()
+        ]
+        for tbl in sorted(tables):
+            safe_tbl = tbl.replace('"', '""')
+            counts[tbl] = int(cur.execute(f'SELECT COUNT(*) FROM "{safe_tbl}";').fetchone()[0])
+    finally:
+        conn.close()
+    return counts
 
 
 def calculate_sha256(file_path: Union[str, Path]) -> str:
@@ -40,15 +117,19 @@ def calculate_sha256(file_path: Union[str, Path]) -> str:
 
 def verify_backup_integrity(
     backup_file_path: Union[str, Path],
-    expected_sha256: Optional[str] = None
+    expected_sha256: Optional[str] = None,
+    allowed_root: Optional[Union[str, Path]] = None,
+    expected_extension: Optional[str] = None
 ) -> Dict[str, Any]:
     """
-    Yedek dosyasının bütünlüğünü SHA256 ve (varsa) veritabanı motoru seviyesinde denetler.
-    Sidecar .sha256 dosyası varsa otomatik karşılaştırır.
+    Yedek dosyasının bütünlüğünü SHA256, manifest metadata ve (varsa) veritabanı motoru
+    seviyesinde denetler. Sidecar .sha256 ve .json manifest dosyaları varsa karşılaştırır.
     """
-    file_path = Path(backup_file_path).resolve()
-    if not file_path.exists() or not file_path.is_file():
-        raise FileNotFoundError(f"Yedek dosyası bulunamadı: {file_path}")
+    file_path = _assert_safe_backup_path(
+        backup_file_path,
+        allowed_root=allowed_root,
+        expected_extension=expected_extension
+    )
 
     actual_hash = calculate_sha256(file_path)
 
@@ -62,6 +143,21 @@ def verify_backup_integrity(
             sidecar_hash = content.split()[0].strip()
         except Exception as e:
             logger.warning("Sidecar .sha256 dosyası okunamadı: %s", str(e))
+
+    # 1.b. Yanında .json manifest dosyası varsa bütünlüğünü denetle
+    manifest_path = file_path.with_name(f"{file_path.name}.json")
+    manifest_data = None
+    if manifest_path.exists():
+        try:
+            manifest_data = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except Exception as e:
+            raise ValueError(f"Yedek metadata (manifest) dosyası bozuk: {str(e)}")
+        manifest_sha = manifest_data.get("sha256")
+        if manifest_sha and manifest_sha.lower() != actual_hash.lower():
+            raise ValueError(
+                f"Bütünlük Doğrulama Hatası (Manifest SHA256 Uyuşmazlığı): "
+                f"Beklenen: '{manifest_sha}', Hesaplanan: '{actual_hash}'"
+            )
 
     # Beklenen hash kontrolü
     target_hash = expected_sha256 or sidecar_hash
@@ -91,18 +187,21 @@ def verify_backup_integrity(
         "file": str(file_path),
         "sha256": actual_hash,
         "size_bytes": file_path.stat().st_size,
-        "db_integrity": db_integrity
+        "db_integrity": db_integrity,
+        "manifest": manifest_data
     }
 
 
 def create_database_backup(
     custom_tag: Optional[str] = None,
-    target_db_url: Optional[str] = None
+    target_db_url: Optional[str] = None,
+    backup_dir: Optional[Union[str, Path]] = None
 ) -> Dict[str, Any]:
     """
     Çalışan veritabanının anlık, tutarlı ve atomik bir yedeğini alır.
     Otomatik SHA256 ve manifest yan dosyalarını üretir.
     """
+    target_dir = _resolve_backup_dir(backup_dir, create=True)
     timestamp = datetime.utcnow().strftime("%Y%m%d_%H%M%S")
     tag = f"_{custom_tag}" if custom_tag else ""
     db_url = target_db_url or settings.DATABASE_URL
@@ -114,7 +213,7 @@ def create_database_backup(
             raise FileNotFoundError(f"Veritabanı dosyası bulunamadı: {db_path}")
 
         backup_filename = f"sabah_brifingi_backup_{timestamp}{tag}.db"
-        target_file = BACKUP_DIR / backup_filename
+        target_file = target_dir / backup_filename
 
         # SQLite Online Backup API (Canlı çalışan DB'yi kilitlemeden ve bozmadan kopyalar)
         src_conn = sqlite3.connect(str(db_path))
@@ -126,20 +225,24 @@ def create_database_backup(
 
         checksum = calculate_sha256(target_file)
         file_size = target_file.stat().st_size
+        table_counts = _collect_sqlite_table_counts(target_file)
 
         # Yan dosya olarak .sha256 ve manifest kaydet
-        sidecar_sha = BACKUP_DIR / f"{backup_filename}.sha256"
+        sidecar_sha = target_dir / f"{backup_filename}.sha256"
         sidecar_sha.write_text(f"{checksum}  {backup_filename}\n", encoding="utf-8")
 
+        created_at = datetime.utcnow().isoformat()
         manifest = {
             "filename": backup_filename,
             "type": "SQLITE_HOT_BACKUP",
             "size_bytes": file_size,
             "sha256": checksum,
-            "created_at": datetime.utcnow().isoformat(),
-            "tag": custom_tag
+            "created_at": created_at,
+            "tag": custom_tag,
+            "table_counts": table_counts,
+            "total_records": sum(table_counts.values())
         }
-        (BACKUP_DIR / f"{backup_filename}.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+        (target_dir / f"{backup_filename}.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
 
         return {
             "status": "SUCCESS",
@@ -148,19 +251,31 @@ def create_database_backup(
             "filename": backup_filename,
             "size_bytes": file_size,
             "sha256": checksum,
-            "created_at": datetime.utcnow().isoformat()
+            "table_counts": table_counts,
+            "created_at": created_at
         }
 
     elif "postgresql" in db_url:
         backup_filename = f"sabah_brifingi_pg_backup_{timestamp}{tag}.dump"
-        target_file = BACKUP_DIR / backup_filename
+        target_file = target_dir / backup_filename
         cmd = ["pg_dump", "-Fc", db_url, "-f", str(target_file)]
         subprocess.run(cmd, check=True)
         checksum = calculate_sha256(target_file)
         file_size = target_file.stat().st_size
 
-        sidecar_sha = BACKUP_DIR / f"{backup_filename}.sha256"
+        sidecar_sha = target_dir / f"{backup_filename}.sha256"
         sidecar_sha.write_text(f"{checksum}  {backup_filename}\n", encoding="utf-8")
+
+        created_at = datetime.utcnow().isoformat()
+        manifest = {
+            "filename": backup_filename,
+            "type": "POSTGRES_PG_DUMP",
+            "size_bytes": file_size,
+            "sha256": checksum,
+            "created_at": created_at,
+            "tag": custom_tag
+        }
+        (target_dir / f"{backup_filename}.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
 
         return {
             "status": "SUCCESS",
@@ -169,7 +284,7 @@ def create_database_backup(
             "filename": backup_filename,
             "size_bytes": file_size,
             "sha256": checksum,
-            "created_at": datetime.utcnow().isoformat()
+            "created_at": created_at
         }
     else:
         raise NotImplementedError(f"Desteklenmeyen veritabanı sürücüsü: {db_url}")
@@ -178,29 +293,46 @@ def create_database_backup(
 def restore_database_backup(
     backup_file_path: str,
     target_db_url: Optional[str] = None,
-    expected_sha256: Optional[str] = None
+    expected_sha256: Optional[str] = None,
+    backup_dir: Optional[Union[str, Path]] = None,
+    allowed_backup_dir: Optional[Union[str, Path]] = None
 ) -> Dict[str, Any]:
     """
     Belirtilen yedekten veritabanını geri yükler.
     Güvenlik ilkeleri:
-    1. Geri yükleme başlamadan önce yedek dosyasının bütünlüğü (SHA256 & DB integrity) doğrulanır.
-    2. Mevcut canlı veritabanının otomatik 'PRE_RESTORE_SAFETY' güvenlik kopyası alınır.
-    3. SQLite ve PostgreSQL için kurumsal restore akışı uygulanır.
+    1. Path traversal, symlink, yetkili yedek dizini ve dosya uzantısı doğrulanır.
+    2. Geri yükleme başlamadan önce yedek dosyasının bütünlüğü (SHA256, manifest & DB integrity) doğrulanır.
+    3. Mevcut canlı veritabanının otomatik 'PRE_RESTORE_SAFETY' güvenlik kopyası alınır.
+    4. SQLite ve PostgreSQL için kurumsal restore akışı uygulanır.
     """
-    # Path traversal engeli (dosya sistemi çağrısından önce kontrol edilmeli)
-    if ".." in str(backup_file_path):
-        raise ValueError("Güvenlik İhlali: Geçersiz yedek dosya yolu (Path traversal engellendi).")
+    db_url = target_db_url or settings.DATABASE_URL
+    if "sqlite" in db_url:
+        expected_ext = ".db"
+    elif "postgresql" in db_url:
+        expected_ext = ".dump"
+    else:
+        raise NotImplementedError(f"Desteklenmeyen veritabanı sürücüsü: {db_url}")
 
-    source_path = Path(backup_file_path).resolve()
-    if not source_path.exists() or not source_path.is_file():
-        raise FileNotFoundError(f"Yedek dosyası mevcut değil: {backup_file_path}")
-
-    # 1. Bütünlük kontrolü (Dosya bozuk veya hash uyuşmazlığı varsa işlem başlamadan durdurulur)
-    integrity_res = verify_backup_integrity(source_path, expected_sha256=expected_sha256)
+    # 1. Yol, uzantı ve bütünlük kontrolü (hatalı/bozuk/yetkisiz dosya işlem başlamadan reddedilir)
+    source_path = _assert_safe_backup_path(
+        backup_file_path,
+        allowed_root=allowed_backup_dir,
+        expected_extension=expected_ext
+    )
+    integrity_res = verify_backup_integrity(
+        source_path,
+        expected_sha256=expected_sha256,
+        allowed_root=allowed_backup_dir,
+        expected_extension=expected_ext
+    )
 
     # 2. Güvenlik önlemi: Mevcut canlı DB'nin anlık yedeğini al (Pre-Restore Snapshot)
-    db_url = target_db_url or settings.DATABASE_URL
-    pre_restore_backup = create_database_backup(custom_tag="PRE_RESTORE_SAFETY", target_db_url=db_url)
+    snapshot_dir = backup_dir if backup_dir is not None else allowed_backup_dir
+    pre_restore_backup = create_database_backup(
+        custom_tag="PRE_RESTORE_SAFETY",
+        target_db_url=db_url,
+        backup_dir=snapshot_dir
+    )
 
     if "sqlite" in db_url:
         db_path_str = db_url.replace("sqlite:///", "")
@@ -214,6 +346,8 @@ def restore_database_backup(
         dst_conn.close()
         src_conn.close()
 
+        restored_counts = _collect_sqlite_table_counts(live_db_path)
+
         logger.info(
             "SQLite veritabanı başarıyla geri yüklendi. Kaynak: %s | Snapshot: %s",
             source_path.name, pre_restore_backup["filename"]
@@ -225,6 +359,7 @@ def restore_database_backup(
             "restored_from": str(source_path),
             "sha256_verified": integrity_res["sha256"],
             "safety_snapshot": pre_restore_backup["backup_file"],
+            "table_counts": restored_counts,
             "restored_at": datetime.utcnow().isoformat()
         }
 
@@ -263,13 +398,17 @@ def restore_database_backup(
         raise NotImplementedError(f"Desteklenmeyen veritabanı sürücüsü: {db_url}")
 
 
-def list_available_backups() -> List[Dict[str, Any]]:
+def list_available_backups(backup_dir: Optional[Union[str, Path]] = None) -> List[Dict[str, Any]]:
     """Mevcut SQLite (.db) ve PostgreSQL (.dump) yedeklerini listeler."""
+    target_dir = _resolve_backup_dir(backup_dir, create=False)
+    if not target_dir.exists():
+        return []
+
     backups = []
     patterns = ["sabah_brifingi_*.db", "sabah_brifingi_*.dump"]
     all_files = []
     for pat in patterns:
-        all_files.extend(BACKUP_DIR.glob(pat))
+        all_files.extend(target_dir.glob(pat))
 
     for f in sorted(all_files, key=lambda x: x.stat().st_mtime, reverse=True):
         stat = f.stat()
@@ -285,18 +424,26 @@ def list_available_backups() -> List[Dict[str, Any]]:
     return backups
 
 
-def rotate_old_backups(keep_days: int = 30, keep_min_count: int = 3) -> int:
+def rotate_old_backups(
+    keep_days: int = 30,
+    keep_min_count: int = 3,
+    backup_dir: Optional[Union[str, Path]] = None
+) -> int:
     """
     Belirtilen gün sayısından daha eski yedekleri temizler.
     Güvenlik Korumaları:
     1. 'PRE_RESTORE_SAFETY' emniyet yedekleri asla silinmez.
     2. En az 'keep_min_count' adet yedek sistemde tutulur (toptan silinme engeli).
     """
+    target_dir = _resolve_backup_dir(backup_dir, create=False)
+    if not target_dir.exists():
+        return 0
+
     cutoff = datetime.utcnow() - timedelta(days=keep_days)
     deleted_count = 0
 
     all_backups = sorted(
-        [f for f in BACKUP_DIR.glob("sabah_brifingi_*.*") if f.suffix in (".db", ".dump")],
+        [f for f in target_dir.glob("sabah_brifingi_*.*") if f.suffix in (".db", ".dump")],
         key=lambda x: x.stat().st_mtime,
         reverse=True
     )
@@ -317,8 +464,8 @@ def rotate_old_backups(keep_days: int = 30, keep_min_count: int = 3) -> int:
         if mtime < cutoff:
             f.unlink(missing_ok=True)
             # İlgili yan dosyaları da temizle (.sha256 ve .json)
-            (BACKUP_DIR / f"{f.name}.sha256").unlink(missing_ok=True)
-            (BACKUP_DIR / f"{f.name}.json").unlink(missing_ok=True)
+            (target_dir / f"{f.name}.sha256").unlink(missing_ok=True)
+            (target_dir / f"{f.name}.json").unlink(missing_ok=True)
             deleted_count += 1
 
     return deleted_count

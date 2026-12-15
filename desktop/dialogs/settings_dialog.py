@@ -131,7 +131,7 @@ class SettingsDialog(QDialog):
         badge_header.setStyleSheet("font-weight: 800; font-size: 12px; color: #38bdf8;")
         badge_desc = QLabel(
             "ERP'den dışa aktarılan veya ortak klasöre bırakılan Excel/CSV dosyaları otomatik taranır. "
-            "Sistem dosya başlıklarını inceleyerek Şarküteri ve Üretim kayıtlarını hatasız ayrıştırır, "
+            "Sistem dosya başlıklarını inceleyerek Perakende ve Üretim kayıtlarını hatasız ayrıştırır, "
             "verilerin birbirine karışmasını engeller ve raporları anında yeniler."
         )
         badge_desc.setWordWrap(True)

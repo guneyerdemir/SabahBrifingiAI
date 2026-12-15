@@ -15,18 +15,53 @@ from backend.app.reporting.briefing_generator import generate_morning_briefing
 from backend.app.reporting.ai_assistant import generate_ai_narrative
 from backend.app.reporting.pdf_exporter import export_briefing_to_pdf
 from backend.app.schemas.report import DailyBriefingReportDto, ReportListSummaryDto
-from backend.app.core.auth import require_roles, AuthenticatedUser
+from backend.app.core.auth import (
+    require_roles,
+    get_current_user,
+    get_current_tenant_id,
+    log_security_violation,
+    AuthenticatedUser
+)
 
 router = APIRouter(prefix="/reports", tags=["Reports"], dependencies=[Depends(require_roles(["ADMIN", "MANAGER", "READONLY"]))])
 
 
-def get_manufacturing_tenant(db: Session) -> Tenant:
-    tenants = db.query(Tenant).order_by(Tenant.id).limit(2).all()
-    if len(tenants) > 1:
-        raise HTTPException(status_code=409, detail="Birden fazla üretim işletmesi tanımlı. Raporlama için işletme eşlemesi gerekli.")
-    if tenants:
-        return tenants[0]
-    tenant = Tenant(name="Varsayılan Fabrika")
+def get_manufacturing_tenant(
+    db: Session,
+    current_user: AuthenticatedUser,
+    client_tenant_id: Optional[str] = None
+) -> Tenant:
+    """
+    Üretim raporlama tenant'ını sunucu tarafındaki doğrulanmış `current_user.tenant_id` üzerinden çözümler.
+    - Eksik tenant_id varsayılan olarak 403 ile reddedilir.
+    - İstemciden farklı tenant_id gönderilmişse 403 ile reddedilir ve güvenlik loguna yazılır.
+    - Her kiracı yalnızca kendi Tenant kaydına ve kendi üretim/duruş/sipariş/rapor kayıtlarına erişebilir.
+    """
+    if not current_user or not current_user.tenant_id or not current_user.tenant_id.strip():
+        log_security_violation("MFG_MISSING_TENANT_ID", user=current_user, details={"module": "reports"})
+        raise HTTPException(
+            status_code=403,
+            detail="Güvenlik İhlali: Eksik işletme (tenant) kimliği ile üretim raporlarına erişilemez."
+        )
+
+    user_tid = current_user.tenant_id.strip()
+    if client_tenant_id is not None and client_tenant_id.strip() != user_tid:
+        log_security_violation(
+            "MFG_CROSS_TENANT_ACCESS",
+            user=current_user,
+            details={"module": "reports", "requested_tenant_id": client_tenant_id}
+        )
+        raise HTTPException(
+            status_code=403,
+            detail=f"Güvenlik İhlali: Farklı bir işletmenin ({client_tenant_id}) üretim raporlarına erişim yasaktır."
+        )
+
+    tenant = db.query(Tenant).filter(Tenant.id == user_tid).first()
+    if tenant:
+        return tenant
+
+    # İlk kez bu kiracı için üretim kaydı oluşturuluyorsa izole Tenant satırı aç
+    tenant = Tenant(id=user_tid, name=f"Fabrika ({user_tid})")
     db.add(tenant)
     db.commit()
     db.refresh(tenant)
@@ -36,9 +71,13 @@ PDF_STORAGE_DIR = settings.STORAGE_DIR / "pdf_reports"
 PDF_STORAGE_DIR.mkdir(parents=True, exist_ok=True)
 
 @router.get("/latest-date")
-def get_latest_data_date(db: Session = Depends(get_db)):
-    """Veritabanında kayıtlı en son üretim tarihini döner."""
-    tenant = get_manufacturing_tenant(db)
+def get_latest_data_date(
+    client_tenant_id: Optional[str] = Query(None),
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """Veritabanında kayıtlı en son üretim tarihini döner (yalnızca oturumdaki kiracı için)."""
+    tenant = get_manufacturing_tenant(db, current_user, client_tenant_id=client_tenant_id)
     latest_prod = db.query(func.max(ProductionRecord.record_date)).filter(ProductionRecord.tenant_id == tenant.id).scalar()
     latest_down = db.query(func.max(DowntimeRecord.record_date)).filter(DowntimeRecord.tenant_id == tenant.id).scalar()
     latest_date = latest_prod or latest_down or date.today()
@@ -49,6 +88,7 @@ def get_latest_data_date(db: Session = Depends(get_db)):
 def generate_report_endpoint(
     target_date: Optional[str] = Query(None, description="YYYY-MM-DD formatında tarih (varsayılan: son veri tarihi)"),
     use_ai: bool = Query(False, description="Yapay zekâ doğal dil anlatımını etkinleştir"),
+    client_tenant_id: Optional[str] = Query(None),
     current_user: AuthenticatedUser = Depends(require_roles(["ADMIN", "MANAGER"])),
     db: Session = Depends(get_db)
 ):
@@ -56,15 +96,23 @@ def generate_report_endpoint(
     Belirli bir gün için sabah brifingini hesaplar, sapmaları ve aksiyonları belirler
     ve raporu veritabanına kaydeder. Yalnızca ADMIN/MANAGER yetkisiyle çalıştırılabilir.
     """
-    return _generate_and_save_report(target_date=target_date, use_ai=use_ai, db=db)
+    return _generate_and_save_report(
+        target_date=target_date,
+        use_ai=use_ai,
+        db=db,
+        current_user=current_user,
+        client_tenant_id=client_tenant_id
+    )
 
 
 def _generate_and_save_report(
     target_date: Optional[str],
     use_ai: bool,
-    db: Session
+    db: Session,
+    current_user: AuthenticatedUser,
+    client_tenant_id: Optional[str] = None
 ):
-    tenant = get_manufacturing_tenant(db)
+    tenant = get_manufacturing_tenant(db, current_user, client_tenant_id=client_tenant_id)
         
     # Tarihi belirle
     if target_date:
@@ -219,18 +267,29 @@ def _generate_and_save_report(
 
 
 @router.get("/daily/{target_date}", response_model=DailyBriefingReportDto)
-def get_daily_report(target_date: str, db: Session = Depends(get_db)):
-    """Kayıtlı bir günlük raporu getirir."""
+def get_daily_report(
+    target_date: str,
+    client_tenant_id: Optional[str] = Query(None),
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """Kayıtlı bir günlük raporu getirir (kiracı izolasyonlu)."""
     try:
         rep_date = datetime.strptime(target_date, "%Y-%m-%d").date()
     except ValueError:
         raise HTTPException(status_code=400, detail="Geçersiz tarih formatı (YYYY-MM-DD)")
         
-    tenant = get_manufacturing_tenant(db)
+    tenant = get_manufacturing_tenant(db, current_user, client_tenant_id=client_tenant_id)
     report = db.query(DailyReport).filter(DailyReport.tenant_id == tenant.id, DailyReport.report_date == rep_date).first()
     if not report:
         # Eğer henüz oluşturulmamışsa otomatik üret
-        return _generate_and_save_report(target_date=target_date, use_ai=False, db=db)
+        return _generate_and_save_report(
+            target_date=target_date,
+            use_ai=False,
+            db=db,
+            current_user=current_user,
+            client_tenant_id=client_tenant_id
+        )
         
     # DTO'ya dönüştür
     kpis = [{
@@ -296,9 +355,14 @@ def get_daily_report(target_date: str, db: Session = Depends(get_db)):
 
 
 @router.get("/history", response_model=List[ReportListSummaryDto])
-def list_reports_history(limit: int = 30, db: Session = Depends(get_db)):
-    """Geçmiş raporların özet listesini döner."""
-    tenant = get_manufacturing_tenant(db)
+def list_reports_history(
+    limit: int = 30,
+    client_tenant_id: Optional[str] = Query(None),
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """Geçmiş raporların özet listesini döner (kiracı izolasyonlu)."""
+    tenant = get_manufacturing_tenant(db, current_user, client_tenant_id=client_tenant_id)
     reports = db.query(DailyReport).filter(DailyReport.tenant_id == tenant.id).order_by(desc(DailyReport.report_date)).limit(max(1, min(limit, 100))).all()
     res = []
     for r in reports:
@@ -317,9 +381,14 @@ def list_reports_history(limit: int = 30, db: Session = Depends(get_db)):
 
 
 @router.get("/{report_id}/pdf")
-def download_report_pdf(report_id: str, db: Session = Depends(get_db)):
+def download_report_pdf(
+    report_id: str,
+    client_tenant_id: Optional[str] = Query(None),
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
     """Raporu offline A4 PDF formatında üretip indirilebilir dosya olarak sunar."""
-    tenant = get_manufacturing_tenant(db)
+    tenant = get_manufacturing_tenant(db, current_user, client_tenant_id=client_tenant_id)
     report = db.query(DailyReport).filter(DailyReport.tenant_id == tenant.id, DailyReport.id == report_id).first()
     if not report:
         raise HTTPException(status_code=404, detail="Rapor bulunamadı.")
@@ -328,7 +397,12 @@ def download_report_pdf(report_id: str, db: Session = Depends(get_db)):
     pdf_path = PDF_STORAGE_DIR / pdf_filename
     
     # Rapor DTO verisini hazırla
-    rep_dto = get_daily_report(target_date=str(report.report_date), db=db)
+    rep_dto = get_daily_report(
+        target_date=str(report.report_date),
+        client_tenant_id=client_tenant_id,
+        current_user=current_user,
+        db=db
+    )
     
     export_briefing_to_pdf(rep_dto, str(pdf_path))
     

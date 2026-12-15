@@ -10,9 +10,10 @@ __pycache__/
 .coverage
 htmlcov/
 
-# Build & packaging artifacts (PyInstaller / setuptools)
+# Build & packaging artifacts (PyInstaller / setuptools / Inno Setup)
 build/
 dist/
+installer/output/
 *.spec.bak
 *.egg-info/
 *.egg
@@ -26,6 +27,7 @@ dist/
 data/storage/*.db
 data/storage/*.sqlite
 data/storage/*.lic
+data/storage/trial_state.json
 data/storage/*.pdf
 data/storage/.machine_secret_key
 data/storage/temp_uploads/*
@@ -34,6 +36,7 @@ data/storage/pdf_reports/*
 !data/storage/pdf_reports/.gitkeep
 data/test_data/raw/*.zip
 data/test_data/raw/*.xlsx
+data/test_data/sandbox_*/
 
 
 # Logs & backups

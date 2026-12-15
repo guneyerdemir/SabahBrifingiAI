@@ -3,13 +3,13 @@ import shutil
 import uuid
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, Any, List
-from fastapi import APIRouter, UploadFile, File, Form, HTTPException, Depends
+from typing import Dict, Any, List, Optional
+from fastapi import APIRouter, UploadFile, File, Form, Query, HTTPException, Depends
 from sqlalchemy.orm import Session
 
 from backend.app.core.config import settings
 from backend.app.core.security import sanitize_filename
-from backend.app.core.auth import require_roles, AuthenticatedUser
+from backend.app.core.auth import require_roles, log_security_violation, AuthenticatedUser
 from backend.app.models.base import get_db
 from backend.app.models.production import Tenant, UploadBatch, ProductionRecord, DowntimeRecord, OrderRecord
 from backend.app.adapters.excel_adapter import ExcelAdapter
@@ -64,6 +64,7 @@ async def confirm_and_import_data(
     temp_file_name: str = Form(...),
     dataset_type: str = Form("COMBINED"), # PRODUCTION, DOWNTIME, ORDER, COMBINED
     mappings_json: str = Form(...), # JSON string
+    client_tenant_id: Optional[str] = Query(None),
     current_user: AuthenticatedUser = Depends(require_roles(["ADMIN", "MANAGER", "OPERATOR"])),
     db: Session = Depends(get_db)
 ):
@@ -87,19 +88,37 @@ async def confirm_and_import_data(
     adapter = ExcelAdapter(str(file_path))
     file_hash = adapter.file_hash
     
-    # 1. Varsayılan Tenant kontrolü
-    tenants = db.query(Tenant).order_by(Tenant.id).limit(2).all()
-    if len(tenants) > 1:
-        raise HTTPException(status_code=409, detail="Birden fazla üretim işletmesi tanımlı; yükleme için işletme eşlemesi gerekli.")
-    tenant = tenants[0] if tenants else None
+    # 1. Sunucu tarafında doğrulanmış Tenant izolasyonu
+    if not current_user.tenant_id or not current_user.tenant_id.strip():
+        log_security_violation("UPLOAD_MISSING_TENANT_ID", user=current_user)
+        raise HTTPException(
+            status_code=403,
+            detail="Güvenlik İhlali: Eksik işletme (tenant) kimliği ile veri yüklenemez."
+        )
+    user_tid = current_user.tenant_id.strip()
+    if client_tenant_id is not None and client_tenant_id.strip() != user_tid:
+        log_security_violation(
+            "UPLOAD_CROSS_TENANT_ATTEMPT",
+            user=current_user,
+            details={"requested_tenant_id": client_tenant_id}
+        )
+        raise HTTPException(
+            status_code=403,
+            detail=f"Güvenlik İhlali: Farklı bir işletme ({client_tenant_id}) adına veri yüklenemez."
+        )
+
+    tenant = db.query(Tenant).filter(Tenant.id == user_tid).first()
     if tenant is None:
-        tenant = Tenant(name="Varsayılan Fabrika")
+        tenant = Tenant(id=user_tid, name=f"Fabrika ({user_tid})")
         db.add(tenant)
         db.commit()
         db.refresh(tenant)
         
-    # 2. Mükerrer dosya kontrolü
-    existing_batch = db.query(UploadBatch).filter(UploadBatch.file_hash == file_hash).first()
+    # 2. Mükerrer dosya kontrolü (kiracı kapsamlı)
+    existing_batch = db.query(UploadBatch).filter(
+        UploadBatch.tenant_id == tenant.id,
+        UploadBatch.file_hash == file_hash
+    ).first()
     if existing_batch:
         # İsteğe bağlı: Uyarı verebilir veya yeniden işleyebilir
         pass

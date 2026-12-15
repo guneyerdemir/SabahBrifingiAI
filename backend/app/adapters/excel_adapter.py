@@ -124,11 +124,14 @@ class ExcelAdapter(BaseDataSourceAdapter):
         if suffix in [".xlsx", ".xls"]:
             return pd.read_excel(self.file_path, sheet_name=sheet_name or 0)
         elif suffix in [".csv", ".txt"]:
-            # Noktalı virgül veya virgül ayrımını otomatik tespit et
+            # Noktalı virgül veya virgül ayrımını otomatik tespit et (UTF-8 BOM uyumlu)
             try:
-                return pd.read_csv(self.file_path, sep=None, engine="python", encoding="utf-8")
+                return pd.read_csv(self.file_path, sep=None, engine="python", encoding="utf-8-sig")
             except Exception:
-                return pd.read_csv(self.file_path, sep=";", encoding="latin1")
+                try:
+                    return pd.read_csv(self.file_path, sep=None, engine="python", encoding="cp1254")
+                except Exception:
+                    return pd.read_csv(self.file_path, sep=";", encoding="latin1")
         else:
             raise ValueError(f"Desteklenmeyen dosya biçimi: {suffix}")
     
@@ -149,25 +152,41 @@ class ExcelAdapter(BaseDataSourceAdapter):
         suggested_mappings = {}
         detected_type = "COMBINED"
         
-        # Sütunları eşleştir
+        # Sütunları eşleştir (1. geçiş: tam eşleşme, 2. geçiş: alt dize eşleşmesi)
         prod_matches = 0
         downtime_matches = 0
         order_matches = 0
-        
+        used_fields = set()
+
         for col in columns:
             norm_col = normalize_text_key(col)
             for std_field, synonyms in SYNONYMS.items():
                 norm_synonyms = [normalize_text_key(s) for s in synonyms]
-                if (norm_col in norm_synonyms or std_field == norm_col or
-                    any(s in norm_col for s in norm_synonyms if len(s) >= 4)):
+                if norm_col in norm_synonyms or std_field == norm_col:
                     suggested_mappings[col] = std_field
-                    if std_field in ["planned_qty", "actual_qty", "good_qty", "scrap_qty"]:
-                        prod_matches += 1
-                    elif std_field in ["duration_min", "reason"]:
-                        downtime_matches += 1
-                    elif std_field in ["order_no", "order_qty", "delivered_qty", "planned_delivery_date"]:
-                        order_matches += 1
+                    used_fields.add(std_field)
                     break
+
+        for col in columns:
+            if col in suggested_mappings:
+                continue
+            norm_col = normalize_text_key(col)
+            for std_field, synonyms in SYNONYMS.items():
+                if std_field in used_fields:
+                    continue
+                norm_synonyms = [normalize_text_key(s) for s in synonyms]
+                if any(s in norm_col for s in norm_synonyms if len(s) >= 4):
+                    suggested_mappings[col] = std_field
+                    used_fields.add(std_field)
+                    break
+
+        for std_field in suggested_mappings.values():
+            if std_field in ["planned_qty", "actual_qty", "good_qty", "scrap_qty"]:
+                prod_matches += 1
+            elif std_field in ["duration_min", "reason"]:
+                downtime_matches += 1
+            elif std_field in ["order_no", "order_qty", "delivered_qty", "planned_delivery_date"]:
+                order_matches += 1
         
         if downtime_matches > 0 and prod_matches == 0:
             detected_type = "DOWNTIME"

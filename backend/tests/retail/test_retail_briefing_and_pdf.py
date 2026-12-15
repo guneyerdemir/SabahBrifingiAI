@@ -138,3 +138,95 @@ def test_briefing_generation_and_missing_branch_handling(briefing_session):
     assert pdf_path.exists()
     assert pdf_path.stat().st_size > 5000 # Gerçek A4 PDF oluşturulduğunu teyit et
 
+
+def test_branch_onboarding_auto_naming_metadata_and_briefing_enrichment(monkeypatch):
+    """
+    Perakende şube yapılandırması testi:
+    1) Detay doldurmadan geçildiğinde Şube 1, Şube 2, Şube 3, Şube 4 otomatik atanır.
+    2) Şube adı, adres, yetkili ve telefon girildiğinde analiz/brifing/aksiyonlarda kullanılır;
+       boş bırakılan şube adları yine otomatik Şube N alır.
+    3) Uzak AI gizlilik filtresi yetkili telefonunu dışarı sızdırmaz.
+    4) Eski şema (sort_order/address/manager kolonları olmayan) geriye dönük güvenle yükseltilir.
+    """
+    from sqlalchemy import text, inspect
+    from sqlalchemy.pool import StaticPool
+    import desktop.data_service as ds_mod
+    from backend.app.models.base import ensure_branch_metadata_columns
+    from backend.app.core.ai.privacy_filter import AiPrivacyFilter
+
+    # A. Geriye dönük kolon göçü testi (izole :memory: DB)
+    legacy_eng = create_engine("sqlite:///:memory:")
+    with legacy_eng.begin() as conn:
+        conn.execute(text("CREATE TABLE branches (id VARCHAR(36) PRIMARY KEY, name VARCHAR(150))"))
+        conn.execute(text("INSERT INTO branches (id, name) VALUES ('B-OLD', 'Eski Şube')"))
+    ensure_branch_metadata_columns(legacy_eng)
+    cols = {c["name"] for c in inspect(legacy_eng).get_columns("branches")}
+    assert {"sort_order", "address", "manager_name", "manager_phone"}.issubset(cols)
+    with legacy_eng.connect() as conn:
+        assert conn.execute(text("SELECT name FROM branches WHERE id='B-OLD'")).scalar() == "Eski Şube"
+    legacy_eng.dispose()
+
+    # B. DataService şube oluşturma (atlayarak otomatik ad + detaylı kayıt)
+    eng = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(bind=eng)
+    IsoSession = sessionmaker(autocommit=False, autoflush=False, bind=eng)
+    monkeypatch.setattr(ds_mod, "SessionLocal", IsoSession)
+
+    try:
+        assert ds_mod.DataService.is_retail_branch_onboarding_done() is False
+
+        # 1) Doldurmadan geç (4 şube) -> Şube 1..4 otomatik oluşmalı
+        auto_saved = ds_mod.DataService.save_retail_branch_setup([], branch_count=4, skipped_details=True)
+        assert [b["name"] for b in auto_saved] == ["Şube 1", "Şube 2", "Şube 3", "Şube 4"]
+        assert ds_mod.DataService.is_retail_branch_onboarding_done() is True
+
+        # 2) İsim + yetkili + adres güncelle (2. şubenin adını boş bırak -> Şube 2 kalsın)
+        custom_rows = [
+            {"id": auto_saved[0]["id"], "sort_order": 1, "name": "Kadıköy Mağaza", "address": "Bağdat Cad. No:12", "manager_name": "Ahmet Yılmaz", "manager_phone": "0532 111 22 33"},
+            {"id": auto_saved[1]["id"], "sort_order": 2, "name": "", "address": "İstiklal Cad. No:5", "manager_name": "Ayşe Demir", "manager_phone": "0542 444 55 66"},
+        ]
+        saved2 = ds_mod.DataService.save_retail_branch_setup(custom_rows, branch_count=2, skipped_details=False)
+        assert [b["name"] for b in saved2] == ["Kadıköy Mağaza", "Şube 2"]
+        assert saved2[0]["manager_name"] == "Ahmet Yılmaz"
+        assert saved2[0]["address"] == "Bağdat Cad. No:12"
+
+        # 3) Brifing ve yerel NLG şube yetkili/izleme bilgisini kullanmalı
+        db = IsoSession()
+        try:
+            target_dt = date(2026, 12, 14)
+            tx_time = datetime(2026, 12, 14, 15, 0, 0)
+            db.add(SalesTransaction(
+                tenant_id="T-RET", branch_id=saved2[0]["id"],
+                receipt_no="R-OB-1", transaction_uuid="uuid-ob-1",
+                transaction_time=tx_time,
+                gross_amount=Decimal("15000.00"), discount_amount=Decimal("0.00"),
+                net_amount_ex_vat=Decimal("14851.49"), vat_amount=Decimal("148.51"),
+                total_cost_amount=Decimal("9500.00"), status="COMPLETED"
+            ))
+            db.commit()
+
+            briefing = generate_retail_morning_briefing(db, tenant_id="T-RET", target_date=target_dt)
+            assert briefing["total_branches_count"] == 2
+            assert briefing["branches"][0]["manager_name"] == "Ahmet Yılmaz"
+            assert briefing["missing_branches"][0]["branch_name"] == "Şube 2"
+            assert briefing["missing_branches"][0]["manager_name"] == "Ayşe Demir"
+            assert any("Ayşe Demir" in a["action"] for a in briefing["prioritized_actions"])
+
+            narrative = generate_retail_ai_narrative(briefing, provider="INTERNAL")
+            assert "İzleme listesindeki 2 şubenin 1 tanesinden veri alınmıştır" in narrative
+            assert "Ahmet Yılmaz" in narrative
+
+            # 4) Uzak AI gizlilik filtresi telefon numarasını kesinlikle dışarı çıkarmamalı
+            filtered, _ = AiPrivacyFilter.filter_payload(briefing, anonymize_entities=False)
+            assert "0532 111 22 33" not in str(filtered)
+            assert "0542 444 55 66" not in str(filtered)
+        finally:
+            db.close()
+
+        # 5) Perakende marka etiketi kontrolü
+        ds_mod.DataService.set_active_module("RETAIL")
+        info = ds_mod.DataService.get_company_info()
+        assert "Perakende" in info["module_title"]
+        assert "Şarküteri" not in info["module_title"]
+    finally:
+        eng.dispose()

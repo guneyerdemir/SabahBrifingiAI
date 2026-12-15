@@ -132,7 +132,7 @@ class BriefingView(QWidget):
         # 1. PERAKENDE / ŞARKÜTERİ MODÜLÜ
         # =====================================================================
         if active_module == "RETAIL":
-            self.title_lbl.setText(f"📄 Sabah Brifingi Raporu (Şarküteri) — {self.current_date}")
+            self.title_lbl.setText(f"📄 Sabah Brifingi Raporu (Perakende) — {self.current_date}")
             try:
                 briefing = DataService.get_retail_briefing(self.current_date)
                 cs = briefing.get("chain_summary", {})
@@ -305,7 +305,24 @@ class BriefingView(QWidget):
                 "2. <b>Sevkiyat Riski:</b> Kritik siparişler için ek vardiya planlanmalıdır."
             )
 
+    def _ensure_feature_allowed(self, feature_key: str, feature_label: str) -> bool:
+        win = self.window()
+        if win is not None and hasattr(win, "_check_feature_access"):
+            return win._check_feature_access(feature_key, feature_label)
+        from backend.app.core.licensing import is_feature_allowed, get_effective_access_state
+        state = get_effective_access_state()
+        if not is_feature_allowed(feature_key, state):
+            QMessageBox.warning(
+                self,
+                "Deneme Süresi Sona Erdi",
+                state.get("warning_message") or f"'{feature_label}' özelliği deneme süresi dolduğu için devre dışı bırakılmıştır."
+            )
+            return False
+        return True
+
     def _open_pdf(self):
+        if not self._ensure_feature_allowed("pdf_export", "PDF Rapor Dışa Aktarma"):
+            return
         try:
             active_module = DataService.get_active_module()
             if active_module == "RETAIL":
@@ -317,6 +334,8 @@ class BriefingView(QWidget):
             QMessageBox.critical(self, "PDF Hatası", f"PDF üretilirken hata oluştu: {str(e)}")
 
     def _generate_ai(self):
+        if not self._ensure_feature_allowed("ai_analysis", "Yapay Zekâ Brifing Analizi"):
+            return
         QMessageBox.information(
             self, "Yapay Zekâ Analizi",
             "Yerel kural motoru ve AI asistanı brifingi güncelledi!"

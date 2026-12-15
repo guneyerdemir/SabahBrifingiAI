@@ -6,18 +6,28 @@ import sys
 block_cipher = None
 ROOT_DIR = Path.cwd()
 
-datas = [
-    (str(ROOT_DIR / "data" / "sample"), "data/sample"),
-    (str(ROOT_DIR / "data" / "storage" / "sabah_brifingi.db"), "data/storage"),
-]
+# GÜVENLİK: Geliştirici veritabanı (sabah_brifingi.db), yedekler (data/backups),
+# lisans anahtarları (.lic) ve makine anahtarları (.machine_secret_key) ASLA pakete dahil edilmez.
+# Yalnızca zararsız örnek Excel/CSV şablonları (üretim + şarküteri + senaryolar) dahil edilir.
+sample_dir = ROOT_DIR / "data" / "sample"
+datas = []
+if sample_dir.exists() and sample_dir.is_dir():
+    for sample_file in sorted(sample_dir.rglob("*")):
+        if sample_file.is_file() and sample_file.suffix.lower() in (".xlsx", ".csv"):
+            rel_parent = sample_file.parent.relative_to(sample_dir)
+            target_rel = "data/sample" if str(rel_parent) == "." else f"data/sample/{rel_parent.as_posix()}"
+            datas.append((str(sample_file), target_rel))
 
 hiddenimports = [
     "sqlalchemy.sql.default_comparator",
     "sqlalchemy.dialects.sqlite",
+    "sqlalchemy.dialects.postgresql",
     "sqlalchemy.ext.baked",
     "openpyxl",
     "openpyxl.cell._writer",
     "pandas",
+    "httpx",
+    "cryptography",
     "reportlab",
     "reportlab.platypus",
     "reportlab.lib",
@@ -34,6 +44,10 @@ hiddenimports = [
     "backend.app",
     "backend.app.core",
     "backend.app.core.config",
+    "backend.app.core.auth",
+    "backend.app.core.security",
+    "backend.app.core.types",
+    "backend.app.core.test_safety",
     "backend.app.core.licensing",
     "backend.app.core.backup_service",
     "backend.app.core.ai",
@@ -51,8 +65,16 @@ hiddenimports = [
     "backend.app.adapters.excel_adapter",
     "backend.app.adapters.retail_excel_adapter",
     "backend.app.adapters.data_recognition_engine",
+    "backend.app.adapters.erp",
+    "backend.app.adapters.erp.base",
+    "backend.app.adapters.erp.security",
+    "backend.app.adapters.erp.implementations",
+    "backend.app.adapters.erp.api_adapter",
     "backend.app.analytics",
     "backend.app.analytics.kpi_engine",
+    "backend.app.analytics.retail_kpi_engine",
+    "backend.app.analytics.atomic_prep_service",
+    "backend.app.analytics.calendar_manager",
     "backend.app.analytics.rules_engine",
     "backend.app.analytics.network_watcher",
     "backend.app.services",
@@ -60,6 +82,10 @@ hiddenimports = [
     "backend.app.reporting",
     "backend.app.reporting.briefing_generator",
     "backend.app.reporting.pdf_exporter",
+    "backend.app.reporting.ai_assistant",
+    "backend.app.reporting.retail_briefing_generator",
+    "backend.app.reporting.retail_pdf_exporter",
+    "backend.app.reporting.retail_ai_narrative",
     "desktop",
     "desktop.theme",
     "desktop.data_service",
@@ -90,6 +116,8 @@ hiddenimports = [
     "desktop.views.retail_expiry_radar_view",
     "desktop.dialogs",
     "desktop.dialogs.license_dialog",
+    "desktop.dialogs.module_select_dialog",
+    "desktop.dialogs.branch_setup_dialog",
     "desktop.dialogs.upload_dialog",
     "desktop.dialogs.settings_dialog",
 ]
