@@ -39,9 +39,10 @@ from backend.app.services.folder_watcher_service import FolderWatcherService
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, initial_module: Optional[str] = None, skip_branch_onboarding: bool = False):
+    def __init__(self, initial_module: Optional[str] = None, skip_branch_onboarding: bool = False, startup_splash=None):
         super().__init__()
         self._skip_branch_onboarding = skip_branch_onboarding
+        self._startup_splash = startup_splash
         self.resize(1340, 840)
         self.setMinimumSize(1100, 700)
         self.setStyleSheet(MAIN_STYLESHEET)
@@ -50,6 +51,8 @@ class MainWindow(QMainWindow):
         if initial_module:
             self.active_module = initial_module
         else:
+            if self._startup_splash is not None:
+                self._startup_splash.hide()
             dlg = ModuleSelectDialog(current_module=DataService.get_active_module(), parent=None)
             if dlg.exec() == ModuleSelectDialog.Accepted:
                 self.active_module = dlg.selected_module
@@ -61,12 +64,18 @@ class MainWindow(QMainWindow):
         # 2. Tarihi Tespit Et
         if self.active_module == "RETAIL":
             if not self._skip_branch_onboarding and not DataService.is_retail_branch_onboarding_done():
+                if self._startup_splash is not None:
+                    self._startup_splash.hide()
                 from desktop.dialogs.branch_setup_dialog import BranchSetupDialog
                 b_dlg = BranchSetupDialog(parent=None, is_onboarding=True)
                 b_dlg.exec()
             self.current_date = DataService.get_retail_latest_date()
         else:
             self.current_date = DataService.get_latest_date()
+
+        if self._startup_splash is not None:
+            self._startup_splash.show()
+            self._startup_splash.set_progress(92, "Yönetici kokpiti ve grafikler hazırlanıyor...")
 
         self._init_ui()
         self._refresh_access_state()

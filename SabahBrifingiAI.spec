@@ -91,6 +91,7 @@ hiddenimports = [
     "desktop.data_service",
     "desktop.main_window",
     "desktop.widgets",
+    "desktop.widgets.startup_splash",
     "desktop.widgets.kpi_card",
     "desktop.widgets.chart_card",
     "desktop.widgets.alert_card",
