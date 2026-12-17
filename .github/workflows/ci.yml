@@ -12,6 +12,7 @@ on:
 env:
   SABAH_ENV: test
   ENVIRONMENT: test
+  PYTHONPATH: "."
   PYTHONUNBUFFERED: "1"
 
 jobs:
@@ -54,7 +55,7 @@ jobs:
 
       - name: 6. Unit Testleri (KPI, Kurallar, Takvim, Lisans, Hassasiyet)
         run: |
-          pytest -v \
+          python -m pytest -v \
             backend/tests/test_kpi_engine.py \
             backend/tests/test_rules_engine.py \
             backend/tests/test_calendar_manager.py \
@@ -65,7 +66,7 @@ jobs:
 
       - name: 7. Integration Testleri (API, PDF, Otomasyon, Veri Tanıma)
         run: |
-          pytest -v \
+          python -m pytest -v \
             backend/tests/test_api_endpoints.py \
             backend/tests/test_stage2_api_endpoints.py \
             backend/tests/test_briefing_and_pdf.py \
@@ -75,32 +76,33 @@ jobs:
 
       - name: 8. Tenant İzolasyonu, Şube Yetkisi ve Test DB Güvenliği
         run: |
-          pytest -v \
+          python -m pytest -v \
             backend/tests/test_tenant_isolation_and_auth.py \
             backend/tests/test_retail_read_only_and_auth.py \
             backend/tests/test_test_database_security.py
 
-      - name: 9. FEFO ve Değişmez Stok Defteri Bütünlüğü
+      - name: 9. FEFO, Değişmez Stok Defteri ve Perakende Modülü
         run: |
-          pytest -v \
+          python -m pytest -v \
             backend/tests/test_fefo_and_stock_integrity.py \
-            backend/tests/test_kpi_verification_suite.py
+            backend/tests/test_kpi_verification_suite.py \
+            backend/tests/retail/
 
       - name: 10. Hibrit AI Yönlendirme ve Veri Gizliliği
         run: |
-          pytest -v \
+          python -m pytest -v \
             backend/tests/test_hybrid_ai_and_privacy.py \
             backend/tests/test_ai_assistant.py
 
       - name: 11. ERP Adaptörleri ve Salt Okunur Güvenlik
         run: |
-          pytest -v \
+          python -m pytest -v \
             backend/tests/test_erp_adapters.py \
             backend/tests/test_erp_integration_security.py
 
       - name: 12. Yedekleme, Geri Yükleme ve Paketleme Doğrulaması
         run: |
-          pytest -v \
+          python -m pytest -v \
             backend/tests/test_backup_service.py \
             backend/tests/test_disaster_recovery_and_backup.py \
             backend/tests/test_packaging_and_clean_install.py

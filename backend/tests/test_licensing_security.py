@@ -6,6 +6,12 @@ ve yetkisiz bypass engellemesini denetler.
 
 import json
 from datetime import date, timedelta
+import pytest
+from cryptography.hazmat.primitives.asymmetric import ed25519
+from cryptography.hazmat.primitives import serialization
+
+import backend.app.core.licensing as licensing_mod
+import scripts.lisans_uretici as lisans_uretici_mod
 from backend.app.core.licensing import (
     get_formatted_hardware_id,
     verify_license_key,
@@ -14,6 +20,21 @@ from backend.app.core.licensing import (
     encode_license_token
 )
 from scripts.lisans_uretici import sign_license
+
+
+@pytest.fixture(autouse=True)
+def _ephemeral_ed25519_keypair(monkeypatch):
+    """
+    Testlerde yerel .vendor_keys/ özel anahtarına bağımlı olmadan (CI ve temiz ortamlarda da)
+    gerçek Ed25519 imzalama/doğrulama yapabilmek için bellek içi geçici anahtar çifti kullanır.
+    """
+    priv = ed25519.Ed25519PrivateKey.generate()
+    pub_hex = priv.public_key().public_bytes(
+        serialization.Encoding.Raw,
+        serialization.PublicFormat.Raw
+    ).hex()
+    monkeypatch.setattr(licensing_mod, "VENDOR_PUBLIC_KEY_HEX", pub_hex)
+    monkeypatch.setattr(lisans_uretici_mod, "get_or_create_vendor_private_key", lambda: priv)
 
 
 def test_valid_ed25519_license():
